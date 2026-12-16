@@ -1,6 +1,13 @@
-1.7.8
+1.7.9
 
 # Change log
+## 1.7.9
+- fix: kernel tracing no longer sleeps when a tracepoint fires from interrupt or other atomic
+  context. `memory_heap_allocation`/`memory_heap_realloc` use GFP_ATOMIC instead of GFP_KERNEL when
+  `in_atomic()`, `in_interrupt()` or `irqs_disabled()`, which previously triggered "BUG: sleeping
+  function called from invalid context" for entries larger than the stack-buffer threshold. The
+  tracepoint paths now also check the heap allocation for NULL instead of copying into it.
+  No API or ABI change.
 ## 1.7.8
 - test: deterministic golden trace fixtures and a CI format gate. A single C++
   writer produces a byte-deterministic fixture (frozen timestamp/pid/tid via
