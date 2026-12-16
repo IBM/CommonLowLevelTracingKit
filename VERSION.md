@@ -1,6 +1,11 @@
-1.7.8
+1.7.9
 
 # Change log
+## 1.7.9
+- fix: kernel tracing no longer logs "tried to add empty entry to stack" on every load of a
+  module that initializes tracing without defining any tracepoint of its own. The temporary
+  metadata section of such a module is empty, so `use_elf_section` now only adds it to the
+  stack when it has a non-NULL start and a non-zero size. No API or ABI change.
 ## 1.7.8
 - test: deterministic golden trace fixtures and a CI format gate. A single C++
   writer produces a byte-deterministic fixture (frozen timestamp/pid/tid via
