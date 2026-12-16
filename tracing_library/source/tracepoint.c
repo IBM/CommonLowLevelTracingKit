@@ -157,6 +157,12 @@ static void static_tracepoint_with_args_v(_clltk_tracebuffer_handler_t *handler,
 	const bool raw_buffer_is_heap_allocated = (types->flex_size && raw_entry_size > 1024);
 	if (unlikely(raw_buffer_is_heap_allocated)) {
 		raw_entry_buffer = memory_heap_allocation(raw_entry_size);
+		if (unlikely(raw_entry_buffer == NULL)) {
+			ERROR_LOG("failed to allocate memory for raw entry (%ld bytes) in %s:%d",
+					  raw_entry_size, file, line);
+			va_end(args);
+			return;
+		}
 	} else {
 		stack_alloc(&raw_entry_buffer, raw_entry_size);
 	}
@@ -237,6 +243,11 @@ void _clltk_static_tracepoint_with_dump(_clltk_tracebuffer_handler_t *handler,
 	const bool raw_buffer_is_heap_allocated = (raw_entry_size > memory_get_page_size() / 4);
 	if (unlikely(raw_buffer_is_heap_allocated)) {
 		raw_entry_buffer = memory_heap_allocation(raw_entry_size);
+		if (unlikely(raw_entry_buffer == NULL)) {
+			ERROR_LOG("failed to allocate memory for raw entry (%ld bytes) in %s:%d",
+					  raw_entry_size, file, line);
+			return;
+		}
 	} else {
 		stack_alloc(&raw_entry_buffer, raw_entry_size);
 	}
@@ -302,6 +313,12 @@ void clltk_dynamic_tracepoint_execution(const char *name, const char *file, cons
 	const bool raw_buffer_is_heap_allocated = (raw_entry_size > memory_get_page_size() / 4);
 	if (unlikely(raw_buffer_is_heap_allocated)) {
 		raw_entry_buffer = memory_heap_allocation(raw_entry_size);
+		if (unlikely(raw_entry_buffer == NULL)) {
+			ERROR_LOG("failed to allocate memory for raw entry (%ld bytes) in %s:%ld",
+					  raw_entry_size, file, line);
+			memory_heap_free(message);
+			return;
+		}
 	} else {
 		stack_alloc(&raw_entry_buffer, raw_entry_size);
 	}
