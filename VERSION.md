@@ -1,6 +1,15 @@
-1.7.8
+1.7.9
 
 # Change log
+## 1.7.9
+- fix: kernel tracing no longer sleeps while holding a spinlock. The open-file list lock and the
+  global lock, both held across sleeping VFS calls (`filp_open`, `kernel_read`, `vfs_llseek`,
+  `kzalloc(GFP_KERNEL)`), are now mutexes instead of `spin_lock_irqsave` spinlocks, which fixes
+  "BUG: sleeping function called from invalid context". The in-file memory mutex (`sync_mutex_t`)
+  now uses `arch_spinlock_t`, so it fits its 64 byte budget with `CONFIG_DEBUG_SPINLOCK` / lockdep.
+  The kernel stack update is serialized by the global mutex because it can grow the stack file, and
+  the one-time argument type check uses its own raw spinlock so a first tracepoint hit from
+  atomic context stays valid. No API or ABI change.
 ## 1.7.8
 - test: deterministic golden trace fixtures and a CI format gate. A single C++
   writer produces a byte-deterministic fixture (frozen timestamp/pid/tid via

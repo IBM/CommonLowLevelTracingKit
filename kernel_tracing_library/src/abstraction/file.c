@@ -9,11 +9,11 @@
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/namei.h>
 #include <linux/pagemap.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
-#include <linux/spinlock.h>
 #include <linux/stat.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -38,20 +38,15 @@ struct file_t {
 	} name, file_name;
 };
 
-struct save_lock {
-	spinlock_t lock;
-	unsigned long flags;
-};
-
 struct file_context {
 	char *root;
-	struct save_lock slock;
-	unsigned long lock_flags;
+	struct mutex lock;
 	struct file_t open_files;
 };
 
 static struct file_context context = {
 	.root = NULL,
+	.lock = __MUTEX_INITIALIZER(context.lock),
 	.open_files =
 		{
 			.used = 0,
@@ -59,15 +54,17 @@ static struct file_context context = {
 		},
 };
 
-__attribute__((returns_nonnull)) static struct save_lock *get_files_lock(void)
+// The file functions run in process context and sleep while holding this lock
+// (kzalloc(GFP_KERNEL), filp_open, vfs_llseek, kernel_read), so it must be a mutex.
+__attribute__((returns_nonnull)) static struct mutex *get_files_lock(void)
 {
-	spin_lock_irqsave(&context.slock.lock, context.slock.flags);
-	return &context.slock;
+	mutex_lock(&context.lock);
+	return &context.lock;
 }
 
-__attribute__((nonnull)) static void cleanup_file_lock(struct save_lock **slock)
+__attribute__((nonnull)) static void cleanup_file_lock(struct mutex **lock)
 {
-	spin_unlock_irqrestore(&(*slock)->lock, (*slock)->flags);
+	mutex_unlock(*lock);
 }
 
 static void init_context(void)
@@ -77,7 +74,6 @@ static void init_context(void)
 
 	context.root = tracing_path;
 	INIT_LIST_HEAD(&context.open_files.list);
-	spin_lock_init(&context.slock.lock);
 }
 
 static struct file_t *find_file(const char *name)
@@ -183,7 +179,7 @@ struct file_t *file_try_get(const char *name)
 {
 	pr_debug("> file_try_get name(%s)\n", name);
 	init_context();
-	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
+	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
 
 	// check file already open
 	struct file_t *file = find_file(name);
@@ -250,7 +246,7 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 	const size_t file_size_aligned = PAGE_ALIGN(file_size);
 	pr_debug(">> file_create_temp name(%s) size(0x%lx)\n", name, file_size_aligned);
 	init_context();
-	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
+	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
 
 	struct file_t *file = kzalloc(sizeof(struct file), GFP_KERNEL);
 	if (file == NULL) {
@@ -345,7 +341,7 @@ size_t file_mmap_size(const struct file_t *fh)
 
 void file_drop(struct file_t **const fh)
 {
-	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
+	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
 	// currently we never drop files
 	// this will very likely never be implemented for kernel
 }
