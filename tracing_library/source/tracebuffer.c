@@ -368,7 +368,13 @@ _clltk_file_offset_t _clltk_tracebuffer_add_to_stack(_clltk_tracebuffer_handler_
 		return _clltk_file_offset_invalid;
 	}
 
+#if defined(__KERNEL__)
+	// unique_stack_add() can grow the stack file, which sleeps. The memory mutex is a
+	// non-sleeping spinlock in the kernel, so serialize with the global mutex instead.
+	SYNC_GLOBAL_LOCK(lock);
+#else
 	SYNC_MEMORY_LOCK(lock, buffer->stack_mutex);
+#endif
 	if (lock.locked == false) {
 		ERROR_LOG("could not lock stack update. ERROR was: %s", lock.error_msg);
 		return _clltk_file_offset_invalid;

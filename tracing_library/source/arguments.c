@@ -7,10 +7,13 @@
 
 #if defined(__KERNEL__)
 #include <linux/limits.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/types.h>
 #define UINT64_MAX U64_MAX
 #define UINT32_MAX U32_MAX
+
+static DEFINE_RAW_SPINLOCK(first_time_check_lock);
 #else
 #include <stdbool.h>
 #include <string.h>
@@ -77,11 +80,21 @@ uint32_t get_argument_sizes(const char *const format, uint32_t sizes_out[],
 	// global lock and publish with a release store, paired with the acquire
 	// load below - so once warmed up the check is a plain lock-free load.
 	if (unlikely(__atomic_load_n(&types->already_checked, __ATOMIC_ACQUIRE) == false)) {
+#if defined(__KERNEL__)
+		// the global lock is a sleeping mutex in the kernel, but a tracepoint can fire from
+		// any context. first_time_check() is short and never sleeps, so use a raw spinlock.
+		unsigned long flags;
+		raw_spin_lock_irqsave(&first_time_check_lock, flags);
+#else
 		SYNC_GLOBAL_LOCK(init_lock);
+#endif
 		if (types->already_checked == false) {
 			first_time_check(format, types);
 			__atomic_store_n(&types->already_checked, true, __ATOMIC_RELEASE);
 		}
+#if defined(__KERNEL__)
+		raw_spin_unlock_irqrestore(&first_time_check_lock, flags);
+#endif
 	}
 
 	uint32_t size = 0;
