@@ -88,8 +88,10 @@ static void use_elf_section(const tmp_elf_section_t *const section)
 			if (tb->runtime.tracebuffer != NULL) {
 				const uint32_t meta_size =
 					(uint32_t)((uint64_t)tb->meta.stop - (uint64_t)tb->meta.start);
-				tb->runtime.file_offset =
-					_clltk_tracebuffer_add_to_stack(tb, tb->meta.start, meta_size);
+				if (tb->meta.start != NULL && meta_size > 0) {
+					tb->runtime.file_offset =
+						_clltk_tracebuffer_add_to_stack(tb, tb->meta.start, meta_size);
+				}
 			}
 		}
 	}
