@@ -5,12 +5,14 @@
 #include "abstraction/error.h"
 #include "abstraction/info.h"
 #include "abstraction/sync.h"
+#include "kernel.h"
 
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
 #include <linux/namei.h>
 #include <linux/pagemap.h>
+#include <linux/path.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -21,8 +23,6 @@
 #include <linux/vmalloc.h>
 
 #define EXTENSION "clltk_ktrace"
-
-extern char *tracing_path;
 
 struct file_t {
 	struct list_head list;
@@ -44,20 +44,42 @@ struct save_lock {
 };
 
 struct file_context {
-	char *root;
+	/// directory for trace files, resolved once at module load
+	struct path root;
+	bool root_valid;
 	struct save_lock slock;
-	unsigned long lock_flags;
 	struct file_t open_files;
 };
 
 static struct file_context context = {
-	.root = NULL,
+	.root_valid = false,
+	.slock = {.lock = __SPIN_LOCK_UNLOCKED(context.slock.lock)},
 	.open_files =
 		{
+			.list = LIST_HEAD_INIT(context.open_files.list),
 			.used = 0,
 			.file = NULL,
 		},
 };
+
+int file_root_init(const char *directory)
+{
+	const int rc = kern_path(directory, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &context.root);
+	if (rc != 0) {
+		pr_err("clltk: tracing_path \"%s\" is not a usable directory (%d)\n", directory, rc);
+		return rc;
+	}
+	context.root_valid = true;
+	return 0;
+}
+
+void file_root_release(void)
+{
+	if (context.root_valid) {
+		context.root_valid = false;
+		path_put(&context.root);
+	}
+}
 
 __attribute__((returns_nonnull)) static struct save_lock *get_files_lock(void)
 {
@@ -68,16 +90,6 @@ __attribute__((returns_nonnull)) static struct save_lock *get_files_lock(void)
 __attribute__((nonnull)) static void cleanup_file_lock(struct save_lock **slock)
 {
 	spin_unlock_irqrestore(&(*slock)->lock, (*slock)->flags);
-}
-
-static void init_context(void)
-{
-	if (context.root != NULL)
-		return;
-
-	context.root = tracing_path;
-	INIT_LIST_HEAD(&context.open_files.list);
-	spin_lock_init(&context.slock.lock);
 }
 
 static struct file_t *find_file(const char *name)
@@ -166,15 +178,15 @@ static void *mmap_file(struct file_t *file, size_t size)
 	return mmap;
 }
 
-static struct file *filep_openat(const char *dir, const char *file_name, int flags, umode_t mode)
+/// Open a file in the trace directory. Works from any task: the name is
+/// resolved relative to the directory resolved at module load, not against
+/// the filesystem root of the calling task.
+static struct file *open_in_root(const char *file_name, int flags, umode_t mode)
 {
-	pr_debug("> filep_openat dir(%s) file(%s) flags(0x%x) mode(0x%x)\n", dir, file_name, flags,
-			 mode);
-	char *real_path = kasprintf(GFP_KERNEL, "%s/%s", dir, file_name);
-	if (real_path == NULL) {
-		return (void *)-ENOMEM;
-	}
-	struct file *f = filp_open(real_path, flags, mode);
+	pr_debug("> open_in_root file(%s) flags(0x%x) mode(0x%x)\n", file_name, flags, mode);
+	if (!context.root_valid)
+		return ERR_PTR(-ENOENT);
+	struct file *f = file_open_root(&context.root, file_name, flags, mode);
 	pr_debug("< open(%pSR) \n", f);
 	return f;
 }
@@ -182,7 +194,6 @@ static struct file *filep_openat(const char *dir, const char *file_name, int fla
 struct file_t *file_try_get(const char *name)
 {
 	pr_debug("> file_try_get name(%s)\n", name);
-	init_context();
 	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
 
 	// check file already open
@@ -215,7 +226,7 @@ struct file_t *file_try_get(const char *name)
 	file->file_name.size = strnlen(file->file_name.str, PATH_MAX);
 
 	// open file
-	file->file = filep_openat(context.root, file->file_name.str, O_RDWR | O_SYNC, 0644);
+	file->file = open_in_root(file->file_name.str, O_RDWR | O_SYNC, 0644);
 	if (IS_ERR(file->file)) {
 		pr_debug("< file does not exist %s", file->name.str);
 		kfree(file->name.str);
@@ -249,7 +260,6 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 	pr_debug("> file_create_temp name(%s) size(0x%lx)\n", name, file_size);
 	const size_t file_size_aligned = PAGE_ALIGN(file_size);
 	pr_debug(">> file_create_temp name(%s) size(0x%lx)\n", name, file_size_aligned);
-	init_context();
 	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
 
 	struct file_t *file = kzalloc(sizeof(struct file), GFP_KERNEL);
@@ -273,8 +283,7 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 	}
 	file->file_name.size = strnlen(file->file_name.str, PATH_MAX);
 
-	file->file =
-		filep_openat(context.root, file->file_name.str, O_RDWR | O_CREAT | O_EXCL | O_SYNC, 0644);
+	file->file = open_in_root(file->file_name.str, O_RDWR | O_CREAT | O_EXCL | O_SYNC, 0644);
 	if (IS_ERR(file->file)) {
 		kfree(file->file_name.str);
 		kfree(file->name.str);

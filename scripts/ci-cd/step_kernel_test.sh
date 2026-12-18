@@ -184,6 +184,14 @@ stage() { busybox echo "CLLTK_STAGE \$*" > /dev/kmsg; }
 stage kunit
 # kunit is a module here: its parameters go to insmod, not the kernel command line
 busybox insmod /kunit.ko enable=1 filter_glob=$1
+if [ $2 -gt 0 ]; then
+	# a tracing_path that does not exist must fail the load, nothing else
+	stage bad_tracing_path
+	if busybox insmod /clltk.ko tracing_path=/does/not/exist 2>/dev/null; then
+		busybox echo "CLLTK_BADPATH_FAILED module loaded with a missing tracing_path" > /dev/kmsg
+		busybox rmmod clltk_kernel_tracing
+	fi
+fi
 stage clltk_kernel_tracing
 busybox insmod /clltk.ko tracing_path=/tmp/ || busybox echo "CLLTK_INSMOD_FAILED clltk" > /dev/kmsg
 stage clltk_kunit_test

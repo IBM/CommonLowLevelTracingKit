@@ -5,9 +5,10 @@
 #include <linux/notifier.h>
 
 #include "CommonLowLevelTracingKit/tracing/tracing.h"
+#include "abstraction/kernel.h"
 
-// used in file.c
-char *tracing_path = "/tmp/";
+// resolved once at load, see file_root_init()
+static char *tracing_path = "/tmp/";
 module_param(tracing_path, charp, 0000);
 MODULE_PARM_DESC(tracing_path, "path where to write the traces");
 
@@ -47,12 +48,22 @@ static struct notifier_block clltk_module_nb = {
 
 static int __init init_clltk_kf(void)
 {
-	return register_module_notifier(&clltk_module_nb);
+	// module init runs in the loading process: resolve the trace directory
+	// here, against the filesystem root user space sees. Tracebuffers may
+	// later be created from kernel threads, which cannot resolve it.
+	int rc = file_root_init(tracing_path);
+	if (rc != 0)
+		return rc;
+	rc = register_module_notifier(&clltk_module_nb);
+	if (rc != 0)
+		file_root_release();
+	return rc;
 }
 
 static void __exit exit_clltk_kf(void)
 {
 	unregister_module_notifier(&clltk_module_nb);
+	file_root_release();
 }
 
 module_init(init_clltk_kf);
