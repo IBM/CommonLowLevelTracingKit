@@ -48,3 +48,9 @@ struct _clltk_tracebuffer_t {
 
 void add_to_ringbuffer(_clltk_tracebuffer_handler_t *_clltk_tracebuffer_handler_t,
 					   const void *const entry, size_t size) __attribute__((nonnull(1)));
+
+/// Record an entry of a dynamic tracepoint in the tracebuffer called name,
+/// creating the tracebuffer if needed. User space opens and closes it per
+/// call; the kernel keeps dynamic tracebuffers open (kernel_tracing_library
+/// dynamic.c), because dynamic tracepoints may run in atomic context there.
+void dynamic_add_to_ringbuffer(const char *name, const void *entry, size_t size);

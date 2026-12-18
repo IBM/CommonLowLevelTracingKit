@@ -23,6 +23,10 @@
 extern "C" {
 #endif
 
+/// returned by get_argument_sizes() when the tracepoint cannot be recorded now
+/// (its one-time type check could not take its lock: busy in NMI context)
+#define GET_ARGUMENT_SIZES_FAILED ((uint32_t)0xFFFFFFFFu)
+
 uint32_t get_argument_sizes(const char *const format, uint32_t sizes_out[],
 							_clltk_argument_types_t *types, va_list args);
 void get_arguments(void *buffer, const uint32_t sizes[], const _clltk_argument_types_t *types,

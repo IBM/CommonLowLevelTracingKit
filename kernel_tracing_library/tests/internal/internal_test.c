@@ -92,10 +92,57 @@ static void sync_memory_mutex_all_contexts(struct kunit *test)
 					(uint64_t)atomic64_read(&state->shadow_counter));
 }
 
+struct global_atomic_irq_state {
+	uint64_t protected_counter; // only touched under the atomic global lock
+	atomic64_t shadow_counter;
+};
+
+static bool global_atomic_irq_func(void *data)
+{
+	struct global_atomic_irq_state *const state = data;
+	SYNC_GLOBAL_ATOMIC_LOCK(lock);
+	if (!lock.locked)
+		return false;
+	state->protected_counter++;
+	atomic64_inc(&state->shadow_counter);
+	return true;
+}
+
+/// The atomic global lock guards one-time init reached from tracepoints.
+static void sync_global_atomic_lock_all_contexts(struct kunit *test)
+{
+	struct global_atomic_irq_state *const state = kunit_kzalloc(test, sizeof(*state), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, state);
+	kunit_run_irq_test(test, global_atomic_irq_func, 50000, state);
+	KUNIT_EXPECT_EQ(test, state->protected_counter,
+					(uint64_t)atomic64_read(&state->shadow_counter));
+}
+
+/// The sleepable memory lock guards stack updates, which allocate and write
+/// the file while holding it.
+static void sync_memory_mutex_sleepable_process_context(struct kunit *test)
+{
+	sync_mutex_t *const mutex = kunit_kzalloc(test, sizeof(*mutex), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, mutex);
+	sync_memory_mutex_init(mutex);
+	{
+		SYNC_MEMORY_LOCK_SLEEPABLE(lock, mutex);
+		KUNIT_EXPECT_TRUE(test, lock.locked);
+		void *const allocated = kmalloc(64, GFP_KERNEL); // may sleep: allowed here
+		kfree(allocated);
+	}
+	{
+		SYNC_MEMORY_LOCK_SLEEPABLE(lock, mutex);
+		KUNIT_EXPECT_TRUE(test, lock.locked);
+	}
+}
+
 static struct kunit_case clltk_sync_cases[] = {
 	KUNIT_CASE(sync_global_lock_process_context),
 	KUNIT_CASE(sync_memory_mutex_process_context),
 	KUNIT_CASE(sync_memory_mutex_all_contexts),
+	KUNIT_CASE(sync_global_atomic_lock_all_contexts),
+	KUNIT_CASE(sync_memory_mutex_sleepable_process_context),
 	{},
 };
 

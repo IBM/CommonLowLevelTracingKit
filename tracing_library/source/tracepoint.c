@@ -143,7 +143,12 @@ static void static_tracepoint_with_args_v(_clltk_tracebuffer_handler_t *handler,
 	va_copy(args, args_in);
 
 	uint32_t arg_sizes[10] = {0};
-	raw_entry_size += get_argument_sizes(format, arg_sizes, types, args);
+	const uint32_t arguments_size = get_argument_sizes(format, arg_sizes, types, args);
+	if (unlikely(arguments_size == GET_ARGUMENT_SIZES_FAILED)) {
+		va_end(args);
+		return; // dropped on purpose
+	}
+	raw_entry_size += arguments_size;
 
 	// create entry
 	if (unlikely(raw_entry_size >= UINT16_MAX)) {
@@ -154,9 +159,13 @@ static void static_tracepoint_with_args_v(_clltk_tracebuffer_handler_t *handler,
 
 	uint8_t *raw_entry_buffer;
 	// Optimize: Only use heap for really large entries (>1KB instead of page_size/2)
-	const bool raw_buffer_is_heap_allocated = (types->flex_size && raw_entry_size > 1024);
-	if (unlikely(raw_buffer_is_heap_allocated)) {
-		raw_entry_buffer = memory_heap_allocation(raw_entry_size);
+	const bool raw_buffer_is_entry_buffer = (types->flex_size && raw_entry_size > 1024);
+	if (unlikely(raw_buffer_is_entry_buffer)) {
+		raw_entry_buffer = memory_entry_buffer_get(raw_entry_size);
+		if (unlikely(raw_entry_buffer == NULL)) {
+			va_end(args);
+			return; // no buffer in this context: dropped
+		}
 	} else {
 		stack_alloc(&raw_entry_buffer, raw_entry_size);
 	}
@@ -171,8 +180,8 @@ static void static_tracepoint_with_args_v(_clltk_tracebuffer_handler_t *handler,
 
 	// add to ringbuffer
 	add_to_ringbuffer(handler, raw_entry_buffer, raw_entry_size);
-	if (unlikely(raw_buffer_is_heap_allocated)) {
-		memory_heap_free(raw_entry_buffer);
+	if (unlikely(raw_buffer_is_entry_buffer)) {
+		memory_entry_buffer_put(raw_entry_buffer);
 	}
 }
 
@@ -234,9 +243,11 @@ void _clltk_static_tracepoint_with_dump(_clltk_tracebuffer_handler_t *handler,
 	}
 
 	uint8_t *raw_entry_buffer;
-	const bool raw_buffer_is_heap_allocated = (raw_entry_size > memory_get_page_size() / 4);
-	if (unlikely(raw_buffer_is_heap_allocated)) {
-		raw_entry_buffer = memory_heap_allocation(raw_entry_size);
+	const bool raw_buffer_is_entry_buffer = (raw_entry_size > memory_get_page_size() / 4);
+	if (unlikely(raw_buffer_is_entry_buffer)) {
+		raw_entry_buffer = memory_entry_buffer_get(raw_entry_size);
+		if (unlikely(raw_entry_buffer == NULL))
+			return; // no buffer in this context: dropped
 	} else {
 		stack_alloc(&raw_entry_buffer, raw_entry_size);
 	}
@@ -251,8 +262,8 @@ void _clltk_static_tracepoint_with_dump(_clltk_tracebuffer_handler_t *handler,
 	// add to ringbuffer
 	add_to_ringbuffer(handler, raw_entry_buffer, raw_entry_size);
 
-	if (unlikely(raw_buffer_is_heap_allocated)) {
-		memory_heap_free(raw_entry_buffer);
+	if (unlikely(raw_buffer_is_entry_buffer)) {
+		memory_entry_buffer_put(raw_entry_buffer);
 	}
 }
 #ifdef __KERNEL__
@@ -270,12 +281,16 @@ void clltk_dynamic_tracepoint_execution(const char *name, const char *file, cons
 		.timestamp_ns = info_get_timestamp_ns(),
 	};
 
-	char *message;
+	// the message is formatted straight into the entry: measure it first, so
+	// no separate allocation is needed (tracepoints may run in any context)
 	va_list args;
 	va_start(args, format);
-	const int print_rc = vasprintf(&message, format, args);
-	va_end(args);
+	va_list measure_args;
+	va_copy(measure_args, args);
+	const int print_rc = vsnprintf(NULL, 0, format, measure_args);
+	va_end(measure_args);
 	if (print_rc < 0) {
+		va_end(args);
 		ERROR_LOG("print failed with (%d) in %s:%ld", print_rc, file, line);
 		return;
 	}
@@ -292,16 +307,20 @@ void clltk_dynamic_tracepoint_execution(const char *name, const char *file, cons
 
 	// create entry
 	if (unlikely(raw_entry_size >= UINT16_MAX)) {
+		va_end(args);
 		ERROR_LOG("raw entry size (%ld) bigger than max size in %s:%ld", raw_entry_size, file,
 				  line);
-		memory_heap_free(message);
 		return;
 	}
 
 	uint8_t *raw_entry_buffer;
-	const bool raw_buffer_is_heap_allocated = (raw_entry_size > memory_get_page_size() / 4);
-	if (unlikely(raw_buffer_is_heap_allocated)) {
-		raw_entry_buffer = memory_heap_allocation(raw_entry_size);
+	const bool raw_buffer_is_entry_buffer = (raw_entry_size > memory_get_page_size() / 4);
+	if (unlikely(raw_buffer_is_entry_buffer)) {
+		raw_entry_buffer = memory_entry_buffer_get(raw_entry_size);
+		if (unlikely(raw_entry_buffer == NULL)) {
+			va_end(args);
+			return; // no buffer in this context: dropped
+		}
 	} else {
 		stack_alloc(&raw_entry_buffer, raw_entry_size);
 	}
@@ -311,19 +330,14 @@ void clltk_dynamic_tracepoint_execution(const char *name, const char *file, cons
 	char *pos = (char *)&entry_buffer->body;
 	pos += (memcpy(pos, file, file_len), file_len);
 	pos += (memcpy(pos, &line, line_len), line_len);
-	memcpy(pos, message, message_len);
+	vsnprintf(pos, message_len, format, args);
+	va_end(args);
 
-	// add to ringbuffer
-	_clltk_tracebuffer_handler_t handler = {{name, (size_t)10 * 1024}, {NULL, NULL}, {NULL, 0}};
-	if (_clltk_tracebuffer_init(&handler)) {
-		add_to_ringbuffer(&handler, raw_entry_buffer, raw_entry_size);
-		_clltk_tracebuffer_deinit(&handler);
-	}
+	dynamic_add_to_ringbuffer(name, raw_entry_buffer, raw_entry_size);
 
-	if (unlikely(raw_buffer_is_heap_allocated)) {
-		memory_heap_free(raw_entry_buffer);
+	if (unlikely(raw_buffer_is_entry_buffer)) {
+		memory_entry_buffer_put(raw_entry_buffer);
 	}
-	memory_heap_free(message);
 }
 #ifdef __KERNEL__
 EXPORT_SYMBOL(clltk_dynamic_tracepoint_execution);

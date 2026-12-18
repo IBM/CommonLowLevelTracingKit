@@ -169,12 +169,25 @@ static void api_dynamic_tracepoint(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, entries_of(test, DYN_BUFFER), before + 2);
 }
 
+/// The dynamic tracebuffer API is exported to other modules.
+static void api_dynamic_creation_and_clear(struct kunit *test)
+{
+	static const char name[] = "clltk_kunit_dyn_api";
+	clltk_dynamic_tracebuffer_creation(name, 64 * 1024);
+	clltk_dynamic_tracebuffer_creation(name, 64 * 1024); // again: harmless
+	CLLTK_DYN_TRACEPOINT(name, "into created buffer %d", 1);
+	KUNIT_EXPECT_EQ(test, entries_of(test, name), (u64)1);
+
+	clltk_dynamic_tracebuffer_clear(name);
+	struct rb_counters c = {0};
+	KUNIT_ASSERT_EQ(test, read_rb_counters(name, &c), 0);
+	KUNIT_EXPECT_EQ(test, c.dropped, c.entries);
+}
+
 static struct kunit_case clltk_api_cases[] = {
-	KUNIT_CASE(api_all_argument_types),
-	KUNIT_CASE(api_every_kind),
-	KUNIT_CASE(api_ringbuffer_wraps),
-	KUNIT_CASE(api_dynamic_tracepoint),
-	{},
+	KUNIT_CASE(api_all_argument_types),			KUNIT_CASE(api_every_kind),
+	KUNIT_CASE(api_ringbuffer_wraps),			KUNIT_CASE(api_dynamic_tracepoint),
+	KUNIT_CASE(api_dynamic_creation_and_clear), {},
 };
 
 static int clltk_api_suite_init(struct kunit_suite *suite)
@@ -250,9 +263,29 @@ static void ctx_dynamic(struct kunit *test)
 	run_in_all_contexts(test, DYN_BUFFER, emit_dynamic, 1);
 }
 
+static bool ctx_dynamic_missing_func(void *data)
+{
+	(void)data;
+	// task context may create it, interrupts must drop the entry
+	CLLTK_DYN_TRACEPOINT("clltk_kunit_dyn_missing", "maybe dropped %d", 7);
+	return true;
+}
+
+/// A dynamic tracepoint into a buffer that does not exist yet, from every
+/// context: nothing may sleep, hang or crash.
+static void ctx_dynamic_missing_buffer(struct kunit *test)
+{
+	kunit_run_irq_test(test, ctx_dynamic_missing_func, 2000, NULL);
+}
+
 static struct kunit_case clltk_context_cases[] = {
-	KUNIT_CASE(ctx_small), KUNIT_CASE(ctx_large_string), KUNIT_CASE(ctx_large_dump),
-	KUNIT_CASE(ctx_span),  KUNIT_CASE(ctx_dynamic),		 {},
+	KUNIT_CASE(ctx_small),
+	KUNIT_CASE(ctx_large_string),
+	KUNIT_CASE(ctx_large_dump),
+	KUNIT_CASE(ctx_span),
+	KUNIT_CASE(ctx_dynamic),
+	KUNIT_CASE(ctx_dynamic_missing_buffer),
+	{},
 };
 
 static struct kunit_suite clltk_context_suite = {

@@ -63,3 +63,14 @@ size_t memory_get_page_size(void)
 	pthread_once(&once, init_page_size);
 	return page_size;
 }
+
+// user space has no interrupt contexts: entries are built on the heap
+void *memory_entry_buffer_get(size_t size)
+{
+	return memory_heap_allocation(size);
+}
+
+void memory_entry_buffer_put(void *buffer)
+{
+	memory_heap_free(buffer);
+}

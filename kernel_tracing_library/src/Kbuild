@@ -39,7 +39,7 @@ clltk_kernel_tracing-y +=  $(addprefix ../../tracing_library/source/, \
 							)
 
 # kernel module entry code
-clltk_kernel_tracing-y +=  module.o initialization.o
+clltk_kernel_tracing-y +=  module.o initialization.o dynamic.o
 
 # KUnit suites for the kernel-only code, built into the module on request:
 #   make CLLTK_KUNIT=1 modules
