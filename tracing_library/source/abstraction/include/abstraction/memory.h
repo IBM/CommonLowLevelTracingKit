@@ -13,13 +13,18 @@ extern "C" {
 #include <asm/cacheflush.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/types.h>
 #define alloca(size) __builtin_alloca(size)
 
+/// Same contract as glibc vasprintf: the length of the formatted string, or -1
+/// if it could not be allocated (then *__ptr is undefined).
 static inline int vasprintf(char **__restrict __ptr, const char *__restrict __f, va_list __arg)
 {
 	*__ptr = kvasprintf(GFP_KERNEL, __f, __arg);
-	return 0;
+	if (*__ptr == NULL)
+		return -1;
+	return (int)strlen(*__ptr);
 }
 
 #else

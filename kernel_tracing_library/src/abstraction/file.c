@@ -150,7 +150,7 @@ static void *mmap_file(struct file_t *file, size_t size)
 	kfree(empty);
 
 	struct address_space *mapping = file->file->f_mapping;
-	struct page **pages = kcalloc(pagecount, sizeof(struct page), GFP_KERNEL);
+	struct page **pages = kcalloc(pagecount, sizeof(*pages), GFP_KERNEL);
 	if (pages == NULL) {
 		ERROR_AND_EXIT("could not allocate memory to hold file mapping pages");
 	}
@@ -262,7 +262,7 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 	pr_debug(">> file_create_temp name(%s) size(0x%lx)\n", name, file_size_aligned);
 	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
 
-	struct file_t *file = kzalloc(sizeof(struct file), GFP_KERNEL);
+	struct file_t *file = kzalloc(sizeof(*file), GFP_KERNEL);
 	if (file == NULL) {
 		ERROR_AND_EXIT("fail to alloc for file handler");
 	}
@@ -285,10 +285,11 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 
 	file->file = open_in_root(file->file_name.str, O_RDWR | O_CREAT | O_EXCL | O_SYNC, 0644);
 	if (IS_ERR(file->file)) {
+		const long err = PTR_ERR(file->file);
 		kfree(file->file_name.str);
 		kfree(file->name.str);
 		kfree(file);
-		ERROR_AND_EXIT("failed to open file(%lx)", PTR_ERR(file->file));
+		ERROR_AND_EXIT("failed to open file(%ld)", err);
 	}
 
 	fill_file(file, file_size_aligned);
