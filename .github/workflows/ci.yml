@@ -31,6 +31,7 @@ jobs:
       docs: ${{ steps.filter.outputs.docs }}
       ci: ${{ steps.filter.outputs.ci }}
       golden: ${{ steps.filter.outputs.golden }}
+      kernel: ${{ steps.filter.outputs.kernel }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -65,6 +66,7 @@ jobs:
           DOCS=false
           CI_FILES=false
           GOLDEN=false
+          KERNEL=false
 
           # Check each pattern (only if CHANGED is non-empty)
           if [ -n "$CHANGED" ]; then
@@ -92,6 +94,13 @@ jobs:
             if echo "$CHANGED" | grep -qE '^(tracing_library/|tests/golden/generator/|cmake/|CMakeLists\.txt|CMakePresets\.json|scripts/ci-cd/step_golden\.sh|\.github/workflows/ci\.yml)'; then
               GOLDEN=true
             fi
+
+            # Kernel tests: everything compiled into the kernel module or a
+            # traced module, the decoder used by the end-to-end check, and
+            # the test scripts and workflow themselves.
+            if echo "$CHANGED" | grep -qE '^(kernel_tracing_library/|tracing_library/|examples/simple_kernel_module/|decoder_tool/python/|scripts/ci-cd/step_kernel_test\.sh|scripts/ci-cd/kernel_test_report\.py|scripts/container\.sh|\.github/workflows/ci\.yml)'; then
+              KERNEL=true
+            fi
           fi
 
           echo "code=$CODE" >> $GITHUB_OUTPUT
@@ -99,11 +108,12 @@ jobs:
           echo "docs=$DOCS" >> $GITHUB_OUTPUT
           echo "ci=$CI_FILES" >> $GITHUB_OUTPUT
           echo "golden=$GOLDEN" >> $GITHUB_OUTPUT
+          echo "kernel=$KERNEL" >> $GITHUB_OUTPUT
 
           echo "Changed files:"
           echo "$CHANGED"
           echo ""
-          echo "Detected: code=$CODE tests=$TESTS docs=$DOCS ci=$CI_FILES golden=$GOLDEN"
+          echo "Detected: code=$CODE tests=$TESTS docs=$DOCS ci=$CI_FILES golden=$GOLDEN kernel=$KERNEL"
 
   # ============================================
   # Quick checks (format, version) - fail fast
@@ -272,59 +282,66 @@ jobs:
         run: ./scripts/ci-cd/step_golden.sh
 
   # ============================================
-  # Kernel modules (compile + modpost link check)
-  # The kernel module shares sources with the userspace library but is
-  # built by Kbuild against real kernel headers - userspace builds cannot
-  # catch kernel-only failures (missing libgcc helpers, kernel API use).
-  # Runtime testing stays in scripts/ci-cd/test_kernelspace.sh (QEMU).
+  # Kernel tests in QEMU on prebuilt Fedora kernels (no kernel build)
+  #   stock: the production kernel (no CONFIG_CONSTRUCTORS -> notifier path)
+  #   debug: kernel-debug with KASAN, lockdep, DEBUG_ATOMIC_SLEEP, kmemleak,
+  #          lockup detectors (CONFIG_CONSTRUCTORS -> constructor path too)
+  # Builds the modules (compile + modpost link check), runs every KUnit suite
+  # in its own boot, load/unload cycles, and decodes kernel-written traces on
+  # the host. The kernel's own checkers find rule violations; the job fails on
+  # any report. See scripts/ci-cd/step_kernel_test.sh.
   # ============================================
-  build-kernel-module:
+  kernel-test:
+    name: kernel (${{ matrix.profile }})
     runs-on: ubuntu-latest
     needs: [changes, checks]
     if: |
       !failure() && !cancelled() &&
-      (github.event_name == 'push' ||
-       needs.changes.outputs.code == 'true' ||
-       needs.changes.outputs.tests == 'true' ||
-       needs.changes.outputs.ci == 'true')
+      (github.event_name == 'push' || needs.changes.outputs.kernel == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [stock, debug]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      # hosted Linux runners have /dev/kvm, but only root may open it
+      - name: Enable KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          else
+            echo "no /dev/kvm on this runner, the tests fall back to software emulation"
+          fi
 
       - name: Load CI-Container
         uses: ./.github/actions/load-container
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build kernel modules
-        run: ./scripts/container.sh ./scripts/ci-cd/step_build_kernel_module.sh
+      - name: Kernel tests (${{ matrix.profile }})
+        run: ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh ${{ matrix.profile }}
 
-  # ============================================
-  # Kernel module RUNTIME test on a stock distro kernel.
-  # Boots the modules in QEMU on the distro kernel (built WITHOUT
-  # CONFIG_CONSTRUCTORS) and checks tracing actually registers - the
-  # regression gate for the module-notifier init path. No kernel build.
-  # ============================================
-  kernel-runtime:
-    runs-on: ubuntu-latest
-    needs: [changes, checks]
-    if: |
-      !failure() && !cancelled() &&
-      (github.event_name == 'push' ||
-       needs.changes.outputs.code == 'true' ||
-       needs.changes.outputs.tests == 'true' ||
-       needs.changes.outputs.ci == 'true')
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Publish report
+        if: always()
+        run: |
+          SUMMARY=$(find build/in_container -path "*kernel_test/${{ matrix.profile }}/summary.md" | head -1)
+          [ -n "$SUMMARY" ] && { echo "## Kernel tests (${{ matrix.profile }})"; cat "$SUMMARY"; } >> "$GITHUB_STEP_SUMMARY" || true
 
-      - name: Load CI-Container
-        uses: ./.github/actions/load-container
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Kernel runtime test (stock kernel)
-        run: ./scripts/container.sh ./scripts/ci-cd/step_kernel_runtime.sh
+          name: kernel-test-${{ matrix.profile }}
+          path: |
+            build/in_container/**/kernel_test/${{ matrix.profile }}/**/console.log
+            build/in_container/**/kernel_test/${{ matrix.profile }}/*.md
+            build/in_container/**/kernel_test/${{ matrix.profile }}/*.log
+            build/in_container/**/kernel_test/${{ matrix.profile }}/e2e/decode*
+          if-no-files-found: ignore
 
   # ============================================
   # Static analysis (clang-tidy + cppcheck, semantic subset)

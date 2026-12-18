@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026, International Business Machines
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Evaluate the console logs of step_kernel_test.sh boots.
+
+usage: kernel_test_report.py <out dir> <boot>=<expected suite|-> ...
+
+For every boot directory <out dir>/<boot>/console.log it checks
+  - that the guest finished (CLLTK_DONE marker) - otherwise hang/panic
+  - the KTAP result of the expected KUnit suite
+  - every report of the kernel's own checkers (BUG, WARNING, KASAN, UBSAN,
+    lockdep, kmemleak, lockups, panics) and every clltk error message
+
+Kernel reports are grouped by (kind, first clltk stack frame), so one defect
+hit a thousand times is one finding. Writes <out dir>/summary.md and exits 1
+if anything failed.
+"""
+import re
+import sys
+from collections import OrderedDict
+from pathlib import Path
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+TIMESTAMP = re.compile(r"^\[\s*\d+\.\d+\]\s?")
+HEADER = re.compile(
+    r"(BUG: |WARNING: |UBSAN: |KASAN: |KFENCE: |Kernel panic|Oops|general protection fault|"
+    r"unreferenced object|soft lockup|hard LOCKUP|detected stall|blocked for more than|"
+    r"DEBUG_LOCKS_WARN_ON|detected field-spanning write|scheduling while atomic|"
+    r"CommonLowLevelTracingKit:|CLLTK_[A-Z]+_FAILED)"
+)
+END = re.compile(r"---\[ end trace|^CLLTK_STAGE|^\s*$")
+OUR_FRAME = re.compile(r"([A-Za-z0-9_.]+)\+0x[0-9a-f]+/0x[0-9a-f]+ \[(clltk[a-z_]*|simple_tracing_test)\]")
+OUR_SOURCE = re.compile(r"(\.\./)*((tracing_library|kernel_tracing_library|abstraction|c-vector)[^\s:]*:\d+)")
+
+
+def clean(line):
+    return TIMESTAMP.sub("", ANSI.sub("", line)).rstrip()
+
+
+def normalize(title):
+    title = re.sub(r"0x[0-9a-f]+", "0x…", title)
+    title = re.sub(r"\b[0-9a-f]{8,}\b", "…", title)
+    title = re.sub(r"(CPU#?|pid[:=] ?|/)\d+", r"\g<1>N", title)
+    title = re.sub(r"\(size \d+\)", "(size N)", title)
+    title = re.sub(r"\[\d+:\w+\]", "", title)
+    title = re.sub(r"for \d+ seconds", "for N seconds", title)
+    return title.strip()[:180]
+
+
+def kind_of(title):
+    for k in ("KASAN", "UBSAN", "KFENCE", "unreferenced object", "Kernel panic",
+              "circular locking", "inconsistent lock state", "recursive locking",
+              "Invalid wait context", "sleeping function called from invalid context",
+              "scheduling while atomic", "field-spanning write", "soft lockup",
+              "blocked for more than", "CommonLowLevelTracingKit", "_FAILED"):
+        if k in title:
+            return {"unreferenced object": "kmemleak", "CommonLowLevelTracingKit": "clltk error",
+                    "_FAILED": "module load/unload"}.get(k, k)
+    return title.split(":")[0]
+
+
+def parse_reports(lines):
+    reports = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not HEADER.search(line):
+            i += 1
+            continue
+        block = [line]
+        j = i + 1
+        while j < len(lines) and j < i + 60:
+            nxt = lines[j]
+            if HEADER.search(nxt) and j > i + 3 and "WARNING: CPU" not in nxt:
+                break
+            if END.search(nxt) and j > i + 1:
+                break
+            block.append(nxt)
+            j += 1
+        location = ""
+        for b in block:
+            m = OUR_FRAME.search(b)
+            if m:
+                location = m.group(1)
+                break
+        if not location:
+            for b in block:
+                m = OUR_SOURCE.search(b)
+                if m:
+                    location = m.group(2)
+                    break
+        title = line
+        # lockdep and "BUG: sleeping ..." put the useful text on the header
+        # line; field-spanning writes on the line before the WARNING
+        reports.append((kind_of(title), normalize(title), location or "-", block))
+        i = j
+    return reports
+
+
+def ktap(lines, suite):
+    status, failed, current = None, [], None
+    for line in lines:
+        m = re.match(r"\s*# Subtest: (\S+)", line)
+        if m:
+            current = m.group(1)
+            continue
+        m = re.match(r"(\s*)(not ok|ok) \d+ (\S+)(.*)", line)
+        if not m:
+            continue
+        indent, st, name, rest = m.groups()
+        if name == suite and len(indent) <= 4:
+            status = st
+        elif current == suite and st == "not ok" and "# SKIP" not in rest:
+            failed.append(name)
+    return status or "missing", failed
+
+
+def main():
+    out = Path(sys.argv[1])
+    boots = OrderedDict(a.split("=", 1) for a in sys.argv[2:])
+    findings = OrderedDict()  # (kind, title, location) -> {"boots": set, "count": n, "block": [...]}
+    rows = []
+    failed = False
+    for boot, suite in boots.items():
+        log = out / boot / "console.log"
+        lines = [clean(l) for l in log.read_text(errors="replace").splitlines()] if log.exists() else []
+        done = any("CLLTK_DONE" in l for l in lines)
+        stages = [l.split("CLLTK_STAGE ", 1)[1] for l in lines if "CLLTK_STAGE " in l]
+        boot_state = "finished" if done else f"DIED in stage '{stages[-1] if stages else 'boot'}'"
+        if suite != "-":
+            st, failed_cases = ktap(lines, suite)
+        else:
+            st, failed_cases = "-", []
+        reports = parse_reports(lines)
+        ok = done and st in ("ok", "-") and not failed_cases and not reports
+        failed |= not ok
+        rows.append((boot, suite, boot_state, st, failed_cases, len(reports), ok))
+        for kind, title, loc, block in reports:
+            key = (kind, title, loc)
+            f = findings.setdefault(key, {"boots": [], "count": 0, "block": block})
+            f["count"] += 1
+            if boot not in f["boots"]:
+                f["boots"].append(boot)
+
+    md = ["| boot | suite | guest | KUnit | failed cases | kernel reports | result |",
+          "|---|---|---|---|---|---|---|"]
+    for boot, suite, state, st, fc, nrep, ok in rows:
+        md.append(f"| {boot} | {suite} | {state} | {st} | {', '.join(fc) or '-'} | {nrep} | "
+                  f"{'PASS' if ok else 'FAIL'} |")
+    md += ["", f"### Unique findings: {len(findings)}", "",
+           "| # | kind | clltk location | report | hits | boots |", "|---|---|---|---|---|---|"]
+    for n, ((kind, title, loc), f) in enumerate(findings.items(), 1):
+        md.append(f"| {n} | {kind} | `{loc}` | {title.replace('|', '/')} | {f['count']} | "
+                  f"{', '.join(f['boots'])} |")
+    md += ["", "### First occurrence of each finding", ""]
+    for n, ((kind, title, loc), f) in enumerate(findings.items(), 1):
+        md += [f"<details><summary>{n}. {kind} at {loc}</summary>", "", "```",
+               *f["block"][:40], "```", "</details>", ""]
+    (out / "summary.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md[: md.index("### First occurrence of each finding")]))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

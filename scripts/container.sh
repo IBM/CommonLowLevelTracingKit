@@ -112,6 +112,11 @@ container_args+=(--volume "$catch_dir/traces:/tmp/traces/:z")
 touch "$catch_dir/../.bash_history"
 container_args+=(--volume "$catch_dir/../.bash_history:/root/.bash_history:z")
 
+# hardware virtualization for the QEMU based kernel tests, if the host has it
+if [ -e /dev/kvm ]; then
+    container_args+=(--device /dev/kvm)
+fi
+
 container_args+=(--security-opt label=disable)
 container_args+=(--security-opt=seccomp=unconfined)
 container_args+=(--user root)

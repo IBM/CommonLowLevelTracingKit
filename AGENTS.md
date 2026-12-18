@@ -24,6 +24,8 @@ python3 -m unittest discover -v -s ./tests -p 'test_*.py'
 ./scripts/container.sh ./scripts/ci-cd/step_test.sh             # all tests
 ./scripts/container.sh ./scripts/ci-cd/step_memcheck.sh         # Valgrind
 ./scripts/container.sh ./scripts/ci-cd/step_static_analysis.sh  # clang-tidy + cppcheck
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock  # kernel KUnit + e2e in QEMU
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug  # same on kernel-debug (KASAN, lockdep, ...)
 
 # Auto-format all code
 ./scripts/container.sh ./scripts/development_helper/format_everything.sh
@@ -115,6 +117,12 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
 
 - C++ tests: Google Test 1.12.1 (fetched via CMake FetchContent). Tests compile with `-O0` and `-DUNITTEST`.
 - Python tests: `unittest.TestCase`. Always set `CLLTK_TRACING_PATH` to temp dirs in `setUp()`.
+- Kernel tests: KUnit, run by `scripts/ci-cd/step_kernel_test.sh` in QEMU on Fedora kernels.
+  `kernel_tracing_library/tests/internal/` is built INTO the module with `make CLLTK_KUNIT=1`
+  (reaches internals); `kernel_tracing_library/tests/kunit/` is a separate module using only the
+  public API. KUnit cases run in kernel threads: they do not see the user space filesystem root.
+  Single suite or case: `CLLTK_KTEST_FILTER=clltk_context.ctx_dynamic`. The `debug` profile fails
+  on any report of the kernel's checkers - do not add allow-lists for clltk findings, fix them.
 - Test directory name IS the test executable name (e.g., `api.tests/` produces `api.tests` binary).
 - All `.c`/`.cpp` files in a test directory are globbed automatically.
 - `UNITTEST` define unlocks test-only APIs (e.g., `file_reset()`).

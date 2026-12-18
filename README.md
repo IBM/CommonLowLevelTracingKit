@@ -211,6 +211,8 @@ The CI pipeline is designed so that everything running on GitHub Actions can als
 ./scripts/container.sh ./scripts/ci-cd/step_sanitizers.sh ubsan  # UndefinedBehaviorSanitizer
 ./scripts/container.sh ./scripts/ci-cd/step_sanitizers.sh tsan   # ThreadSanitizer
 ./scripts/container.sh ./scripts/ci-cd/step_build_kernel_module.sh  # Kernel module build + link check
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock    # Kernel tests (KUnit + e2e) in QEMU
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug    # same on kernel-debug: KASAN, lockdep, kmemleak, ...
 ./scripts/container.sh ./scripts/ci-cd/step_static_analysis.sh --all  # Static analysis
 ./scripts/container.sh ./scripts/ci-cd/step_package.sh      # RPM packaging
 ```
