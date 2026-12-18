@@ -60,6 +60,30 @@ RUN \
     echo "    directory = *" >> ~/.gitconfig &&\
     echo ""
 
+# Kernel tests (scripts/ci-cd/step_kernel_test.sh): prebuilt Fedora kernels,
+# stock and debug, with build trees and KUnit, plus QEMU to boot them. Scripts
+# are skipped: no initramfs or bootloader is needed, QEMU boots the vmlinuz.
+FROM ci as kernel-test
+RUN echo "now build kernel-test-layers"
+
+RUN dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install \
+    kernel-core \
+    kernel-devel \
+    kernel-modules-core \
+    kernel-modules-internal \
+    kernel-debug-core \
+    kernel-debug-devel \
+    kernel-debug-modules-core \
+    kernel-debug-modules-internal \
+    qemu-system-x86-core \
+    busybox \
+    cpio \
+    tar \
+    xz \
+    zstd \
+    python3-pytz \
+    && dnf clean all
+
 FROM ci as kernel
 RUN echo "now build kernel-layers"
 

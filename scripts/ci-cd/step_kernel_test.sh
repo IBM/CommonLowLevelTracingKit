@@ -78,9 +78,13 @@ x86_64) QEMU_PKG=qemu-system-x86-core QEMU_BIN=qemu-system-x86_64 ;;
 	;;
 esac
 KPKG_PREFIX="kernel${KVARIANT:+-$KVARIANT}"
+PKGS=("$KPKG_PREFIX-core" "$KPKG_PREFIX-devel" "$KPKG_PREFIX-modules-core"
+	"$KPKG_PREFIX-modules-internal" "$QEMU_PKG" busybox cpio tar xz zstd python3-pytz)
+# the kernel-test container image has them all (CONTAINER_TARGET=kernel-test)
+if rpm -q "${PKGS[@]}" >/dev/null 2>&1; then
+	CLLTK_KTEST_SKIP_INSTALL=1
+fi
 if [ "${CLLTK_KTEST_SKIP_INSTALL:-0}" != 1 ]; then
-	PKGS=("$KPKG_PREFIX-core" "$KPKG_PREFIX-devel" "$KPKG_PREFIX-modules-core"
-		"$KPKG_PREFIX-modules-internal" "$QEMU_PKG" busybox cpio tar xz zstd python3-pytz)
 	# --refresh: the container caches dnf metadata, which can reference
 	# already pruned kernel packages; retry rides out mirror hiccups
 	for attempt in 1 2 3; do
@@ -150,7 +154,7 @@ fi
 # boots: one per KUnit suite (a panic or lockdep's first-report-only rule in
 # one suite must not hide findings of another), plus one end-to-end boot
 # ----------------------------------------------------------------------------
-SUITES=(clltk_sync clltk_file clltk_init clltk_dynamic clltk_api clltk_context clltk_smp clltk_kthread)
+SUITES=(clltk_sync clltk_file clltk_init clltk_dynamic clltk_error clltk_api clltk_context clltk_smp clltk_kthread)
 BOOTS=()
 for s in "${SUITES[@]}"; do
 	[[ -z "$FILTER" || "$s" == ${FILTER%%.*} ]] && BOOTS+=("$s=$s")
@@ -241,12 +245,23 @@ run_boot() {
 	chmod +x "$dir/initramfs/init"
 	(cd "$dir/initramfs" && find . | cpio -o -H newc 2>/dev/null) >"$dir/initramfs.cpio"
 	rm -rf "$dir/initramfs"
-	truncate -s 128M "$dir/traces.img"
 	local start=$SECONDS
-	timeout "$TIMEOUT" "$QEMU_BIN" -M pc -m 2G -smp "$SMP" -nodefaults -no-user-config \
-		-display none -serial "file:$dir/console.log" -no-reboot "${ACCEL[@]}" \
-		-kernel "/lib/modules/$KVER/vmlinuz" -initrd "$dir/initramfs.cpio" -append "$CMDLINE" \
-		-drive "file=$dir/traces.img,format=raw,if=virtio" >"$dir/qemu.log" 2>&1 || true
+	for attempt in 1 2; do
+		truncate -s 0 "$dir/traces.img"
+		truncate -s 128M "$dir/traces.img"
+		timeout "$TIMEOUT" "$QEMU_BIN" -M pc -m 2G -smp "$SMP" -nodefaults -no-user-config \
+			-display none -serial "file:$dir/console.log" -no-reboot "${ACCEL[@]}" \
+			-kernel "/lib/modules/$KVER/vmlinuz" -initrd "$dir/initramfs.cpio" \
+			-append "$CMDLINE" -drive "file=$dir/traces.img,format=raw,if=virtio" \
+			>"$dir/qemu.log" 2>&1 || true
+		# The init script marks its first stage before anything of clltk is
+		# loaded. A guest that never got there hung while booting the kernel
+		# (seen with software emulation): an infrastructure problem, retried
+		# once. Every failure after that point counts.
+		grep -q "CLLTK_STAGE" "$dir/console.log" && break
+		echo "  boot $1: kernel did not reach init (attempt $attempt)"
+		cp "$dir/console.log" "$dir/console.attempt$attempt.log"
+	done
 	echo "  boot $1 took $((SECONDS - start))s"
 }
 

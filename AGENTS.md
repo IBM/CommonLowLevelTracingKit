@@ -99,7 +99,12 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
 ### Error Handling
 - C library: `ERROR_AND_EXIT()` is always fatal (calls `_exit()`, not `exit()`, to avoid deadlock). `ERROR_LOG()` is non-fatal.
 - Memory allocation and mutex lock failures are always fatal.
-- The unrecoverable error callback is a weak symbol that consumers can override.
+- The unrecoverable error callback is a weak symbol that consumers can override (user space).
+  In the kernel a weak symbol cannot be overridden across modules: `ERROR_AND_EXIT()` panics by
+  default, and modules replace that with `clltk_set_unrecoverable_error_handler()` (reset to NULL
+  before unloading).
+- Kernel: an error a KUnit test provokes on purpose carries `[expected in test]` in its message;
+  only then does `kernel_test_report.py` not count it as a finding.
 - Error messages contain ANSI color escape codes.
 
 ### Files and Paths
@@ -110,6 +115,12 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
 
 ### Platform Abstraction
 - Six interface files in `tracing_library/source/abstraction/include/abstraction/` (file, sync, memory, error, info, optimization).
+- Lock kinds are part of the contract (see `sync.h`): sleepable (`SYNC_GLOBAL_LOCK`,
+  `SYNC_MEMORY_LOCK_SLEEPABLE`; task context only, kernel mutex) and atomic (`SYNC_MEMORY_LOCK`,
+  `SYNC_GLOBAL_ATOMIC_LOCK`; any context, never sleep, kernel raw spinlock). Code reachable from a
+  tracepoint may only take atomic locks and must not allocate: use `memory_entry_buffer_get()`.
+- Kernel: trace files are opened relative to `tracing_path` resolved at module load
+  (`file_root_init`); never resolve paths later, kernel threads do not see the user space root.
 - `sync_mutex_t` MUST be exactly 64 bytes (static assert enforced).
 - Adding a new platform requires a new subdirectory under `abstraction/` and updating `abstraction/CMakeLists.txt`.
 

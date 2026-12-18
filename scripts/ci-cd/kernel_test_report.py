@@ -64,7 +64,8 @@ def parse_reports(lines):
     i = 0
     while i < len(lines):
         line = lines[i]
-        if not HEADER.search(line):
+        # tests that provoke an error on purpose mark its message
+        if not HEADER.search(line) or "[expected in test]" in line:
             i += 1
             continue
         block = [line]

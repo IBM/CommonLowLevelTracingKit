@@ -317,12 +317,15 @@ jobs:
             echo "no /dev/kvm on this runner, the tests fall back to software emulation"
           fi
 
-      - name: Load CI-Container
+      - name: Load kernel-test container
         uses: ./.github/actions/load-container
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          target: kernel-test
 
       - name: Kernel tests (${{ matrix.profile }})
+        env:
+          CONTAINER_TARGET: kernel-test
         run: ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh ${{ matrix.profile }}
 
       - name: Publish report

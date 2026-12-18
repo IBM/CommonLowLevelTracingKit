@@ -14,12 +14,15 @@
 
 #include <kunit/run-in-irq-context.h>
 #include <kunit/test.h>
+#include <linux/completion.h>
 #include <linux/elf.h>
+#include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 
 #include "CommonLowLevelTracingKit/tracing/tracing.h"
+#include "abstraction/error.h"
 #include "abstraction/file.h"
 #include "abstraction/sync.h"
 
@@ -341,4 +344,56 @@ static struct kunit_suite clltk_dynamic_suite = {
 	.test_cases = clltk_dynamic_cases,
 };
 
-kunit_test_suites(&clltk_sync_suite, &clltk_file_suite, &clltk_init_suite, &clltk_dynamic_suite);
+// ---------------------------------------------------------------------------
+// clltk_error: overriding the handler for unrecoverable errors
+// ---------------------------------------------------------------------------
+
+/// kernel_test_report.py ignores kernel log lines carrying this marker
+#define EXPECTED_IN_TEST "[expected in test]"
+
+static struct {
+	struct completion done;
+	char message[512];
+} handled;
+
+static void recording_handler(const char *message)
+{
+	strscpy(handled.message, message, sizeof(handled.message));
+	// a handler must not return: end the thread that hit the error
+	kthread_complete_and_exit(&handled.done, 0);
+}
+
+static int trigger_unrecoverable_error(void *data)
+{
+	(void)data;
+	ERROR_AND_EXIT("unrecoverable error %d " EXPECTED_IN_TEST, 42);
+}
+
+static void error_registered_handler_is_called(struct kunit *test)
+{
+	init_completion(&handled.done);
+	handled.message[0] = '\0';
+	clltk_set_unrecoverable_error_handler(recording_handler);
+
+	struct task_struct *const task =
+		kthread_run(trigger_unrecoverable_error, NULL, "clltk_kunit_error");
+	KUNIT_ASSERT_FALSE(test, IS_ERR(task));
+	const unsigned long left = wait_for_completion_timeout(&handled.done, 10 * HZ);
+	clltk_set_unrecoverable_error_handler(NULL);
+
+	KUNIT_ASSERT_GT_MSG(test, left, 0UL, "handler was not called");
+	KUNIT_EXPECT_NOT_NULL(test, strstr(handled.message, "unrecoverable error 42"));
+}
+
+static struct kunit_case clltk_error_cases[] = {
+	KUNIT_CASE(error_registered_handler_is_called),
+	{},
+};
+
+static struct kunit_suite clltk_error_suite = {
+	.name = "clltk_error",
+	.test_cases = clltk_error_cases,
+};
+
+kunit_test_suites(&clltk_sync_suite, &clltk_file_suite, &clltk_init_suite, &clltk_dynamic_suite,
+				  &clltk_error_suite);
