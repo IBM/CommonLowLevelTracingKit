@@ -51,7 +51,11 @@ usage() {
     echo "  CLLTK_DEEP=true                 Run the deep checks"
     echo "  CLLTK_DEEP_REPEAT=<n>           deep: boots per KUnit suite (default 3)"
     echo "  CLLTK_DEEP_CYCLES=<n>           deep: example load/unload cycles (default 200)"
-    echo "  CLLTK_DEEP_FAULT_POINTS=<n>     deep: fault injection boots (default 400)"
+    echo "  CLLTK_DEEP_FAULT_FIRST=<n>      deep: first allocation to fail (default 150)"
+    echo "  CLLTK_DEEP_FAULT_POINTS=<n>     deep: fault injection boots (default 250)"
+    echo "                                  (measured on 7.3/arm64: the module loader makes the"
+    echo "                                  first ~190 allocations, clltk's registration up to"
+    echo "                                  ~380; 1 and 400 cover everything)"
     echo "  CLLTK_STOP_ON_FAILURE=true      Stop on first failure"
     echo "  CLLTK_KTEST_*                   passed on to step_kernel_test.sh"
     exit 0
@@ -139,10 +143,13 @@ if $DEEP; then
     REPEAT=${CLLTK_DEEP_REPEAT:-3}
     CYCLES=${CLLTK_DEEP_CYCLES:-200}
     # every checker that runs together, each suite booted REPEAT times, a long
-    # load/unload soak and the fault injection boot
+    # load/unload soak and the fault injection boots: by default only the
+    # allocations from where the kernel's module loader is done (about 190 on
+    # 7.3/arm64) to past clltk's registration (about 380), with margin
     run_step "Kernel Tests (full, ${REPEAT}x, ${CYCLES} cycles)" \
         CLLTK_KTEST_REPEAT="$REPEAT" CLLTK_KTEST_CYCLES="$CYCLES" CLLTK_KTEST_TIMEOUT=1800 \
-        CLLTK_KTEST_FAULT_POINTS="${CLLTK_DEEP_FAULT_POINTS:-400}" \
+        CLLTK_KTEST_FAULT_FIRST="${CLLTK_DEEP_FAULT_FIRST:-150}" \
+        CLLTK_KTEST_FAULT_POINTS="${CLLTK_DEEP_FAULT_POINTS:-250}" \
         step_kernel_test.sh full || true
     run_step "Kernel Tests (rt)" step_kernel_test.sh rt || true
     run_step "Kernel Tests (gcov)" step_kernel_test.sh gcov || true
