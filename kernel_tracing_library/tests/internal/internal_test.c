@@ -260,8 +260,9 @@ static void init_registers_tracebuffer_and_tracepoints(struct kunit *test)
 
 	struct fake_kallsyms *const fake = fake_create(test);
 	fake_add_symbol(fake, "_clltktb_clltk_kunit_init", &tb);
-	fake_add_symbol(fake, "_clltktp_a", &tp_a);
-	fake_add_symbol(fake, "_clltktp_b", &tp_b);
+	// the two ways compilers name a function-local static
+	fake_add_symbol(fake, "_clltktp.17", &tp_a);			  // gcc
+	fake_add_symbol(fake, "some_function._clltktp.3", &tp_b); // clang
 	fake_add_symbol(fake, "unrelated_symbol", NULL);
 
 	_clltk_init_tracing_for_this_module(&fake->kallsyms);
@@ -292,7 +293,8 @@ static void init_tracebuffer_without_tracepoints(struct kunit *test)
 		{"clltk_kunit_init_empty", 4096}, {NULL, NULL}, {NULL, _clltk_file_offset_unset}};
 
 	struct fake_kallsyms *const fake = fake_create(test);
-	fake_add_symbol(fake, "_clltktb_clltk_kunit_init_empty", &tb);
+	// defined inside a function, as clang names it
+	fake_add_symbol(fake, "some_function._clltktb_clltk_kunit_init_empty", &tb);
 
 	_clltk_init_tracing_for_this_module(&fake->kallsyms);
 	KUNIT_EXPECT_NOT_NULL(test, tb.runtime.tracebuffer);
