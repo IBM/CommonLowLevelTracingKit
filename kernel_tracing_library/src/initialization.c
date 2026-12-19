@@ -62,10 +62,12 @@ static tmp_elf_section_t *get_elf_section(tmp_elf_section_t ***sectiontable, con
 	if (match.found) {
 		return *(tmp_elf_section_t **)match.entry;
 	} else {
-		tmp_elf_section_t *const section = kzalloc(sizeof(tmp_elf_section_t), GFP_KERNEL);
+		// memory_heap_allocation: zeroed, and an allocation failure is
+		// unrecoverable as everywhere in clltk (it never returns NULL)
+		tmp_elf_section_t *const section = memory_heap_allocation(sizeof(tmp_elf_section_t));
 		section->name = name;
 		section->tracebuffers = vector_create();
-		section->body = kzalloc(10 * 4096, GFP_KERNEL);
+		section->body = memory_heap_allocation(10 * 4096);
 		section->body_size = 10 * 4096;
 		section->used = 0;
 		vector_add(sectiontable, section);
@@ -76,8 +78,8 @@ static tmp_elf_section_t *get_elf_section(tmp_elf_section_t ***sectiontable, con
 static void free_elf_section(tmp_elf_section_t *section)
 {
 	vector_free(&section->tracebuffers);
-	kfree(section->body);
-	kfree(section);
+	memory_heap_free(section->body);
+	memory_heap_free(section);
 }
 
 static void add_tracebuffer_to_elf_section(tmp_elf_section_t *const section,
