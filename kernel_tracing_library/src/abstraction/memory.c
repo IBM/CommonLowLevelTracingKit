@@ -139,7 +139,11 @@ void *memory_entry_buffer_get(size_t size)
 
 void memory_entry_buffer_put(void *buffer)
 {
-	struct entry_buffers *const buffers = this_cpu_ptr(&entry_buffers);
+	// raw_cpu_ptr: a heap buffer comes back with preemption enabled, where
+	// this_cpu_ptr is not allowed. Still exact: a per-CPU buffer is returned
+	// with preemption disabled (on the CPU it came from), and a heap buffer
+	// equals no per-CPU buffer, whichever CPU is compared.
+	struct entry_buffers *const buffers = raw_cpu_ptr(&entry_buffers);
 	const unsigned int level = context_level();
 	if (buffer == buffers->buffer[level]) {
 		buffers->in_use[level] = false;

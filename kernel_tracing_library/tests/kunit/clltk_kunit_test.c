@@ -52,6 +52,12 @@ static struct path test_fs_root;
 #define LARGE_PAYLOAD_SIZE 2048
 static char large_string[LARGE_PAYLOAD_SIZE];
 
+/// Payload bigger than clltk's per-CPU entry buffers (module parameter
+/// entry_buffer_size, default 4096): in task context the entry is built in a
+/// heap buffer instead.
+#define HUGE_PAYLOAD_SIZE 8192
+static char huge_string[HUGE_PAYLOAD_SIZE];
+
 // ---------------------------------------------------------------------------
 // helpers: read ringbuffer counters back from the trace file
 // ---------------------------------------------------------------------------
@@ -190,10 +196,31 @@ static void api_dynamic_creation_and_clear(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, c.dropped, c.entries);
 }
 
+/// Entries bigger than the per-CPU entry buffers, from task context: every
+/// tracepoint kind must record them (built in a heap buffer).
+static void api_entries_bigger_than_entry_buffer(struct kunit *test)
+{
+	memset(huge_string, 'y', sizeof(huge_string) - 1);
+	huge_string[sizeof(huge_string) - 1] = '\0';
+
+	const u64 before = entries_of(test, "clltk_kunit_api");
+	CLLTK_TRACEPOINT(clltk_kunit_api, "huge %s", huge_string);
+	CLLTK_TRACEPOINT_DUMP(clltk_kunit_api, "huge dump", huge_string, HUGE_PAYLOAD_SIZE);
+	KUNIT_EXPECT_EQ(test, entries_of(test, "clltk_kunit_api"), before + 2);
+
+	const u64 dynamic_before = entries_of(test, DYN_BUFFER);
+	CLLTK_DYN_TRACEPOINT(DYN_BUFFER, "huge %s", huge_string);
+	KUNIT_EXPECT_EQ(test, entries_of(test, DYN_BUFFER), dynamic_before + 1);
+}
+
 static struct kunit_case clltk_api_cases[] = {
-	KUNIT_CASE(api_all_argument_types),			KUNIT_CASE(api_every_kind),
-	KUNIT_CASE(api_ringbuffer_wraps),			KUNIT_CASE(api_dynamic_tracepoint),
-	KUNIT_CASE(api_dynamic_creation_and_clear), {},
+	KUNIT_CASE(api_all_argument_types),
+	KUNIT_CASE(api_every_kind),
+	KUNIT_CASE(api_ringbuffer_wraps),
+	KUNIT_CASE(api_dynamic_tracepoint),
+	KUNIT_CASE(api_dynamic_creation_and_clear),
+	KUNIT_CASE(api_entries_bigger_than_entry_buffer),
+	{},
 };
 
 static int clltk_api_suite_init(struct kunit_suite *suite)
