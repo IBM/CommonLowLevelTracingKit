@@ -10,7 +10,11 @@
 /// memory errors, leaks) are reported by the kernel's own checkers in a debug
 /// kernel; the test runner scans the kernel log for them.
 
+#if __has_include(<kunit/run-in-irq-context.h>)
 #include <kunit/run-in-irq-context.h>
+#else
+#include "../kunit_irq_compat.h" // kernels before 6.18
+#endif
 #include <kunit/test.h>
 #include <linux/completion.h>
 #include <linux/cpu.h>
@@ -208,7 +212,7 @@ static struct kunit_suite clltk_api_suite = {
 // hardirq context (kunit_run_irq_test)
 // ---------------------------------------------------------------------------
 
-struct ctx_state {
+struct ctx_test_state {
 	void (*emit)(void);
 	unsigned int entries_per_call;
 	atomic64_t calls;
@@ -216,7 +220,7 @@ struct ctx_state {
 
 static bool ctx_func(void *data)
 {
-	struct ctx_state *const state = data;
+	struct ctx_test_state *const state = data;
 	state->emit();
 	atomic64_inc(&state->calls);
 	return true;
@@ -225,7 +229,7 @@ static bool ctx_func(void *data)
 static void run_in_all_contexts(struct kunit *test, const char *buffer, void (*emit)(void),
 								unsigned int entries_per_call)
 {
-	struct ctx_state *const state = kunit_kzalloc(test, sizeof(*state), GFP_KERNEL);
+	struct ctx_test_state *const state = kunit_kzalloc(test, sizeof(*state), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, state);
 	state->emit = emit;
 	state->entries_per_call = entries_per_call;

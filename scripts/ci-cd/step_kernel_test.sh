@@ -4,19 +4,26 @@
 
 # CI Step: kernel tracing tests in QEMU on a distro kernel.
 #
-#   step_kernel_test.sh [stock|debug|kcsan]
+#   step_kernel_test.sh [stock|debug|<self-built profile>]
 #
-# Profiles (both use prebuilt Fedora kernels, no kernel build):
+# Profiles with prebuilt Fedora kernels (no kernel build):
 #   stock  Fedora "kernel": what production systems run (no CONFIG_CONSTRUCTORS,
 #          so registration goes through the module notifier).
 #   debug  Fedora "kernel-debug": KASAN, lockdep (PROVE_LOCKING,
 #          PROVE_RAW_LOCK_NESTING), DEBUG_ATOMIC_SLEEP, kmemleak, DEBUG_OBJECTS,
 #          lockup detectors, CONFIG_CONSTRUCTORS. The kernel's own checkers
 #          report rule violations; this script only collects them.
-#   kcsan  self-built kernel with KCSAN (data races), see build_test_kernel.sh;
-#          taken from CLLTK_KTEST_KERNEL_DIR (default /opt/clltk-kernels/kcsan,
-#          where the kernel-test container image has it). Only races that
-#          involve clltk code count; races inside the kernel itself are listed.
+# Self-built profiles: every config fragment
+# kernel_tracing_library/tests/kernel_configs/<profile>.config (see there:
+# kcsan, full, rt, gcov, kmsan). The kernel is taken from
+# CLLTK_KTEST_KERNEL_DIR, else /opt/clltk-kernels/<profile> (kernel-kcsan
+# image), else build/kernels/<arch>/<profile>-<version>, which is built with
+# build_test_kernel.sh on first use. CLLTK_KERNEL_VERSION selects the kernel
+# version (e.g. a longterm kernel, see build_test_kernel.sh).
+#   kcsan: only races that involve clltk code count; races inside the kernel
+#   itself are listed.
+#   gcov: also writes a line coverage report of the clltk kernel code
+#   (<out>/coverage/).
 #
 # Every KUnit suite runs in its own boot, so a panic or lockdep's
 # "report only the first problem" rule in one suite cannot hide another. Each
@@ -40,7 +47,14 @@
 #   CLLTK_KTEST_JOBS     boots in parallel (default nproc / SMP)
 #   CLLTK_KTEST_OUT      output directory (default build/kernel_test/<profile>)
 #   CLLTK_KTEST_SKIP_INSTALL=1  do not install packages
-#   CLLTK_KTEST_KERNEL_DIR      self-built kernel for kcsan (vmlinuz + build/)
+#   CLLTK_KTEST_KERNEL_DIR      self-built kernel (vmlinuz + build/)
+#   CLLTK_KERNEL_VERSION        version of a self-built kernel
+#   CLLTK_KTEST_REPEAT   boot every KUnit suite this many times (default 1)
+#   CLLTK_KTEST_FAULT_POINTS  failslab kernels: fault injection boots, one per
+#                        allocation of the module load (default 0; about 400
+#                        reach every allocation); filter "faults" runs only
+#                        these
+#   CLLTK_KTEST_FAULT_FIRST   first allocation to fail (default 1)
 #
 # Exit: 0 = passed, 1 = failed
 
@@ -49,13 +63,42 @@ ROOT_PATH=$(git rev-parse --show-toplevel)
 cd "${ROOT_PATH}"
 
 PROFILE="${1:-stock}"
+CONFIGS="kernel_tracing_library/tests/kernel_configs"
+VERSION_SUFFIX=""
+# guest architecture: the host's, or another one under emulation (self-built
+# kernels only, cross-compiled by build_test_kernel.sh)
+ARCH="${CLLTK_KTEST_ARCH:-$(uname -m)}"
+ARCH_SUFFIX=""
+[ "$ARCH" != "$(uname -m)" ] && ARCH_SUFFIX="-$ARCH"
 case "$PROFILE" in
-stock) KVARIANT="" ;;
-debug) KVARIANT="debug" ;;
-kcsan) KDIR="$(realpath -m "${CLLTK_KTEST_KERNEL_DIR:-/opt/clltk-kernels/$PROFILE}")" ;;
+stock | debug)
+	[ -z "$ARCH_SUFFIX" ] || {
+		echo "profile $PROFILE uses the host's distro kernel: no CLLTK_KTEST_ARCH=$ARCH" >&2
+		exit 2
+	}
+	KVARIANT=""
+	[ "$PROFILE" = debug ] && KVARIANT=debug
+	;;
 *)
-	echo "usage: $0 [stock|debug|kcsan]" >&2
-	exit 2
+	if [ "$PROFILE" = base ] || [[ "$PROFILE" == arch-* ]] || [ ! -f "$CONFIGS/$PROFILE.config" ]; then
+		echo "usage: $0 [stock|debug|<profile with $CONFIGS/<profile>.config>]" >&2
+		exit 2
+	fi
+	if [ -n "${CLLTK_KTEST_KERNEL_DIR:-}" ]; then
+		KDIR="$(realpath -m "$CLLTK_KTEST_KERNEL_DIR")"
+	elif [ -z "${CLLTK_KERNEL_VERSION:-}" ] && [ -z "$ARCH_SUFFIX" ] && [ -d "/opt/clltk-kernels/$PROFILE" ]; then
+		KDIR="/opt/clltk-kernels/$PROFILE"
+	else
+		KVERSION="${CLLTK_KERNEL_VERSION:-$(sed -n 's/^DEFAULT_VERSION=//p' scripts/ci-cd/build_test_kernel.sh)}"
+		KDIR="$(realpath -m "build/kernels/$ARCH/$PROFILE-$KVERSION")"
+		[ -n "${CLLTK_KERNEL_VERSION:-}" ] && VERSION_SUFFIX="-$KVERSION"
+		if [ ! -f "$KDIR/vmlinuz" ]; then
+			echo "building the $PROFILE kernel $KVERSION into $KDIR (once)..."
+			CLLTK_KERNEL_VERSION="$KVERSION" CLLTK_KERNEL_ARCH="$ARCH" \
+				scripts/ci-cd/build_test_kernel.sh "$PROFILE" "$KDIR" ||
+				{ echo "FAIL: building the $PROFILE kernel failed" >&2; exit 1; }
+		fi
+	fi
 	;;
 esac
 
@@ -63,10 +106,11 @@ CYCLES="${CLLTK_KTEST_CYCLES:-10}"
 TIMEOUT="${CLLTK_KTEST_TIMEOUT:-300}"
 SMP="${CLLTK_KTEST_SMP:-2}"
 FILTER="${CLLTK_KTEST_FILTER:-}"
-OUT="$(realpath -m "${CLLTK_KTEST_OUT:-build/kernel_test/$PROFILE}")"
+REPEAT="${CLLTK_KTEST_REPEAT:-1}"
+OUT="$(realpath -m "${CLLTK_KTEST_OUT:-build/kernel_test/$PROFILE$VERSION_SUFFIX$ARCH_SUFFIX}")"
 
 echo "========================================"
-echo "CI Step: Kernel Tests ($PROFILE)"
+echo "CI Step: Kernel Tests ($PROFILE$VERSION_SUFFIX$ARCH_SUFFIX)"
 echo "========================================"
 
 rm -rf "$OUT"
@@ -75,9 +119,8 @@ mkdir -p "$OUT"
 # ----------------------------------------------------------------------------
 # packages
 # ----------------------------------------------------------------------------
-ARCH=$(uname -m)
-# The guest runs the distro kernel of the host architecture; with KVM it runs
-# at native speed, without KVM under software emulation.
+# The guest runs a kernel of $ARCH: with KVM (same architecture as the host)
+# at native speed, otherwise under software emulation.
 case "$ARCH" in
 x86_64)
 	QEMU_PKG=qemu-system-x86-core QEMU_BIN=qemu-system-x86_64
@@ -88,6 +131,11 @@ aarch64)
 	# gic-version=max: the best interrupt controller the host (KVM) or the
 	# emulation (TCG) offers
 	MACHINE=(-M virt,gic-version=max) CONSOLE=ttyAMA0
+	;;
+s390x)
+	QEMU_PKG=qemu-system-s390x-core QEMU_BIN=qemu-system-s390x
+	# the serial port is the SCLP console; disks attach to the channel subsystem
+	MACHINE=(-M s390-ccw-virtio) CONSOLE=ttysclp0
 	;;
 *)
 	echo "unsupported arch $ARCH" >&2
@@ -186,15 +234,37 @@ fail() {
 	FAILED=1
 }
 
+# modules are built like the kernel: with clang if it was (LLVM=1), and with
+# coverage instrumentation on a gcov kernel
+KCONFIG="$KSRC/include/config/auto.conf"
+KMAKE_VARS=()
+if [ -n "${KDIR:-}" ] && [ -f "$KDIR/make.vars" ]; then
+	# as the kernel was built: ARCH and CROSS_COMPILE or LLVM=1
+	mapfile -t KMAKE_VARS <"$KDIR/make.vars"
+	if [ -f "$KDIR/arch" ] && [ "$(cat "$KDIR/arch")" != "$ARCH" ]; then
+		echo "kernel in $KDIR is for $(cat "$KDIR/arch"), not $ARCH" >&2
+		exit 1
+	fi
+elif grep -q '^CONFIG_CC_IS_CLANG=y' "$KCONFIG"; then
+	KMAKE_VARS+=(LLVM=1)
+fi
+GCOV=0
+if grep -q '^CONFIG_GCOV_KERNEL=y' "$KCONFIG"; then
+	GCOV=1
+	KMAKE_VARS+=(GCOV_PROFILE=y)
+fi
+
 build() {
 	# cd instead of make -C: the module Makefile derives repo paths from $(PWD)
-	(cd kernel_tracing_library/src && make -s clean KERNEL_SRC="$KSRC" &&
-		make -j"$(nproc)" CLLTK_KUNIT=1 KERNEL_SRC="$KSRC" modules) &&
+	(cd kernel_tracing_library/src && make -s clean KERNEL_SRC="$KSRC" "${KMAKE_VARS[@]}" &&
+		make -j"$(nproc)" CLLTK_KUNIT=1 KERNEL_SRC="$KSRC" "${KMAKE_VARS[@]}" modules) &&
 		make -C "$KSRC" M="$ROOT_PATH/kernel_tracing_library/tests/kunit" clean &&
 		make -C "$KSRC" M="$ROOT_PATH/kernel_tracing_library/tests/kunit" -j"$(nproc)" \
+			"${KMAKE_VARS[@]}" \
 			KBUILD_EXTRA_SYMBOLS="$ROOT_PATH/kernel_tracing_library/src/Module.symvers" modules &&
 		make -C "$KSRC" M="$ROOT_PATH/examples/simple_kernel_module" clean &&
 		make -C "$KSRC" M="$ROOT_PATH/examples/simple_kernel_module" -j"$(nproc)" \
+			"${KMAKE_VARS[@]}" \
 			KBUILD_EXTRA_SYMBOLS="$ROOT_PATH/kernel_tracing_library/src/Module.symvers" modules
 }
 echo "building modules..."
@@ -216,13 +286,53 @@ fi
 SUITES=(clltk_sync clltk_file clltk_init clltk_dynamic clltk_error clltk_api clltk_context clltk_smp clltk_kthread)
 BOOTS=()
 for s in "${SUITES[@]}"; do
-	[[ -z "$FILTER" || "$s" == ${FILTER%%.*} ]] && BOOTS+=("$s=$s")
+	[[ -z "$FILTER" || "$s" == ${FILTER%%.*} ]] || continue
+	if [ "$REPEAT" -le 1 ]; then
+		BOOTS+=("$s=$s")
+	else
+		# boot name <suite>#<n>: same suite, separate boot
+		for ((r = 1; r <= REPEAT; r++)); do BOOTS+=("$s#$r=$s"); done
+	fi
 done
 [ -z "$FILTER" ] && BOOTS+=("e2e=-")
+# fault injection boot on kernels with failslab (the full profile); also on
+# its own with CLLTK_KTEST_FILTER=faults
+FAULT_FIRST="${CLLTK_KTEST_FAULT_FIRST:-1}"
+FAULT_POINTS="${CLLTK_KTEST_FAULT_POINTS:-0}"
+if [[ -z "$FILTER" || "$FILTER" == faults ]] && grep -q '^CONFIG_FAILSLAB=y' "$KCONFIG"; then
+	for ((n = FAULT_FIRST; n < FAULT_FIRST + FAULT_POINTS; n++)); do BOOTS+=("faults#$n=@faults"); done
+fi
 
 COMMON="$OUT/common"
 mkdir -p "$COMMON"/{bin,dev,proc,sys,tmp}
-cp "$(command -v busybox)" "$COMMON/bin/busybox"
+if [ -z "$ARCH_SUFFIX" ]; then
+	cp "$(command -v busybox)" "$COMMON/bin/busybox"
+else
+	# The guest needs a statically linked busybox of its own architecture.
+	# Fedora has none for every architecture (none at all for s390x); Alpine's
+	# busybox-static package exists for x86_64, aarch64 and s390x. Downloaded
+	# once, from the current Alpine stable release.
+	BB="build/kernels/$ARCH/busybox"
+	if [ ! -s "$BB" ]; then
+		ALPINE="https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/$ARCH"
+		BB_TMP=$(mktemp -d)
+		curl -sfL -o "$BB_TMP/index.tar.gz" "$ALPINE/APKINDEX.tar.gz"
+		tar -xzf "$BB_TMP/index.tar.gz" -C "$BB_TMP" APKINDEX
+		BB_VERSION=$(awk '/^P:busybox-static$/ {found = 1} found && /^V:/ {print substr($0, 3); exit}' "$BB_TMP/APKINDEX")
+		curl -sfL -o "$BB_TMP/busybox.apk" "$ALPINE/busybox-static-$BB_VERSION.apk"
+		# an apk is a series of gzip compressed tar streams
+		tar -xzf "$BB_TMP/busybox.apk" -C "$BB_TMP" bin/busybox.static 2>/dev/null || true
+		mkdir -p "$(dirname "$BB")"
+		cp "$BB_TMP/bin/busybox.static" "$BB" 2>/dev/null || true
+		rm -rf "$BB_TMP"
+	fi
+	file "$BB" | grep -qE "statically linked|static-pie linked" || {
+		echo "FAIL: no static $ARCH busybox in $BB (got: $(file -b "$BB" 2>&1))" >&2
+		rm -f "$BB"
+		exit 1
+	}
+	cp "$BB" "$COMMON/bin/busybox"
+fi
 case "$KUNIT_KO" in
 *.xz) xz -dc "$KUNIT_KO" >"$COMMON/kunit.ko" ;;
 *.zst) zstd -qdc "$KUNIT_KO" >"$COMMON/kunit.ko" ;;
@@ -231,6 +341,43 @@ esac
 cp kernel_tracing_library/src/clltk_kernel_tracing.ko "$COMMON/clltk.ko"
 cp kernel_tracing_library/tests/kunit/clltk_kunit_test.ko "$COMMON/clltk_kunit_test.ko"
 cp examples/simple_kernel_module/simple_tracing_test.ko "$COMMON/example.ko"
+
+# make_fault_init <n>: fault injection boot (failslab kernels). The n-th
+# allocation of the insmod task that loads the example module fails
+# (/proc/self/fail-nth); boots for n = 1..CLLTK_KTEST_FAULT_POINTS cover every
+# allocation on that path once: the kernel's module loader first, then clltk's
+# registration of the module. clltk treats an allocation failure as
+# unrecoverable (panic, by contract), so that is an accepted end of a boot; any
+# other report is a finding.
+make_fault_init() {
+	cat <<INIT
+#!/bin/busybox sh
+export PATH=/bin
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+busybox mount -t devtmpfs devtmpfs /dev
+busybox mount -t tmpfs tmpfs /tmp
+busybox mount -t debugfs debugfs /sys/kernel/debug
+stage() { busybox echo "CLLTK_STAGE \$*" > /dev/kmsg; }
+stage kunit
+# clltk.ko carries its KUnit suites (CLLTK_KUNIT=1) and needs kunit.ko; no suite runs
+busybox insmod /kunit.ko enable=1 filter_glob=clltk_no_suite
+stage clltk_kernel_tracing
+busybox insmod /clltk.ko tracing_path=/tmp/ || busybox echo "CLLTK_INSMOD_FAILED clltk" > /dev/kmsg
+# sleeping allocations too (GFP_KERNEL), and no fault messages with stack dumps
+busybox echo N > /sys/kernel/debug/failslab/ignore-gfp-wait
+busybox echo 0 > /sys/kernel/debug/failslab/verbose
+stage fault_nth $1
+if busybox sh -c 'busybox echo $1 > /proc/self/fail-nth; exec busybox insmod /example.ko' 2>/dev/null; then
+	busybox rmmod simple_tracing_test || busybox echo "CLLTK_RMMOD_FAILED example" > /dev/kmsg
+fi
+stage unload_clltk
+busybox rmmod clltk_kernel_tracing || busybox echo "CLLTK_RMMOD_FAILED clltk" > /dev/kmsg
+stage done
+busybox echo CLLTK_DONE > /dev/kmsg
+busybox poweroff -f
+INIT
+}
 
 # make_init <kunit filter> <example load/unload cycles>
 make_init() {
@@ -276,7 +423,21 @@ if [ -e /sys/kernel/debug/kmemleak ]; then
 	busybox echo scan > /sys/kernel/debug/kmemleak
 	busybox sleep 2
 	busybox echo scan > /sys/kernel/debug/kmemleak
-	busybox cat /sys/kernel/debug/kmemleak > /dev/kmsg
+	# line by line: /dev/kmsg rejects writes longer than one log line
+	while IFS= read -r line; do busybox echo "\$line" > /dev/kmsg; done < /sys/kernel/debug/kmemleak
+fi
+if [ -d /sys/kernel/debug/gcov ]; then
+	# coverage of the modules (kept after unload, gcov_persist): debugfs files
+	# report size 0, so copy them by content before archiving
+	stage gcov
+	busybox mkdir -p /tmp/gcov
+	for f in \$(busybox find /sys/kernel/debug/gcov -name '*.gcda' | busybox grep clltk-workspace-base); do
+		d=/tmp/gcov/\$(busybox dirname \${f#/sys/kernel/debug/gcov/})
+		busybox mkdir -p \$d
+		busybox cat \$f > \$d/\$(busybox basename \$f)
+	done
+	busybox tar cf /dev/vdb -C /tmp/gcov . 2>/dev/null
+	busybox sync
 fi
 stage done
 busybox echo CLLTK_DONE > /dev/kmsg
@@ -285,11 +446,13 @@ INIT
 }
 
 CMDLINE="console=$CONSOLE panic=-1 rdinit=/init"
-[ "$PROFILE" = debug ] && CMDLINE+=" kasan_multi_shot kmemleak=on preempt=full"
+# debug and self-built kernels: report every KASAN finding, enable kmemleak,
+# and the most preemption points where the kernel lets us choose
+[ "$PROFILE" != stock ] && CMDLINE+=" kasan_multi_shot kmemleak=on preempt=full"
 ACCEL=(-cpu max)
 # pointer authentication with the QARMA algorithm is slow to emulate
 [ "$ARCH" = aarch64 ] && ACCEL=(-cpu max,pauth-impdef=on)
-if [ -w /dev/kvm ]; then
+if [ -w /dev/kvm ] && [ -z "$ARCH_SUFFIX" ]; then
 	ACCEL=(-enable-kvm -cpu host)
 	KVM=1
 	echo "KVM: yes"
@@ -309,7 +472,11 @@ run_boot() {
 	local dir="$OUT/$1"
 	mkdir -p "$dir"
 	cp -a "$COMMON" "$dir/initramfs"
-	make_init "$2" "$3" >"$dir/initramfs/init"
+	if [ "$2" = "@faults" ]; then
+		make_fault_init "$3" >"$dir/initramfs/init"
+	else
+		make_init "$2" "$3" >"$dir/initramfs/init"
+	fi
 	chmod +x "$dir/initramfs/init"
 	(cd "$dir/initramfs" && find . | cpio -o -H newc 2>/dev/null) >"$dir/initramfs.cpio"
 	rm -rf "$dir/initramfs"
@@ -317,10 +484,16 @@ run_boot() {
 	for attempt in 1 2; do
 		truncate -s 0 "$dir/traces.img"
 		truncate -s 128M "$dir/traces.img"
+		local gcov_disk=()
+		if [ "$GCOV" = 1 ]; then
+			truncate -s 0 "$dir/gcov.img"
+			truncate -s 64M "$dir/gcov.img"
+			gcov_disk=(-drive "file=$dir/gcov.img,format=raw,if=virtio")
+		fi
 		timeout "$TIMEOUT" "$QEMU_BIN" "${MACHINE[@]}" -m 2G -smp "$SMP" -nodefaults -no-user-config \
 			-display none -serial "file:$dir/console.log" -no-reboot "${ACCEL[@]}" \
 			-kernel "$VMLINUZ" -initrd "$dir/initramfs.cpio" \
-			-append "$CMDLINE" -drive "file=$dir/traces.img,format=raw,if=virtio" \
+			-append "$CMDLINE" -drive "file=$dir/traces.img,format=raw,if=virtio" "${gcov_disk[@]}" \
 			>"$dir/qemu.log" 2>&1 || true
 		# The init script marks its first stage before anything of clltk is
 		# loaded. A guest that never got there hung while booting the kernel
@@ -341,8 +514,10 @@ for b in "${BOOTS[@]}"; do
 	name=${b%%=*}
 	if [ "$name" = e2e ]; then
 		run_boot e2e "clltk_no_suite" "$CYCLES" &
+	elif [[ "$name" == faults#* ]]; then
+		run_boot "$name" "@faults" "${name#faults#}" &
 	else
-		run_boot "$name" "${FILTER:-$name}" 0 &
+		run_boot "$name" "${FILTER:-${b#*=}}" 0 &
 	fi
 	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 1; done
 done
@@ -355,9 +530,9 @@ echo "all boots took $((SECONDS - START))s"
 echo ""
 python3 scripts/ci-cd/kernel_test_report.py "$OUT" "${BOOTS[@]}" || FAILED=1
 
-# a checker that did not start reports nothing: the debug profile must not
-# pass without KASAN
-if [ "$PROFILE" = debug ]; then
+# a checker that did not start reports nothing: a KASAN kernel must not pass
+# without KASAN running
+if grep -q '^CONFIG_KASAN=y' "$KCONFIG"; then
 	first_log="$OUT/${BOOTS[0]%%=*}/console.log"
 	if ! grep -q "KernelAddressSanitizer initialized" "$first_log"; then
 		if [ "$ARCH" = aarch64 ] && [ "$KVM" = 1 ]; then
@@ -386,6 +561,42 @@ if [ -z "$FILTER" ]; then
 			grep -q "$expect" "$E2E/decoded.txt" || fail "e2e: decoded traces miss \"$expect\""
 		done
 		echo "e2e: decoded $(wc -l <"$E2E/decoded.txt") lines"
+	fi
+fi
+
+# coverage (gcov kernel): every boot wrote the .gcda files of the modules to
+# its second disk, under the absolute path of the objects. Put each boot's
+# files next to the .gcno files of the build, capture, and merge all boots.
+if [ "$GCOV" = 1 ]; then
+	COV="$OUT/coverage"
+	mkdir -p "$COV"
+	LCOV_OPTS=(--quiet --ignore-errors inconsistent,mismatch,unused,empty,negative,source)
+	infos=()
+	for b in "${BOOTS[@]}"; do
+		name=${b%%=*}
+		[ -f "$OUT/$name/gcov.img" ] || continue
+		rm -rf "$OUT/$name/gcov"
+		mkdir -p "$OUT/$name/gcov"
+		tar xf "$OUT/$name/gcov.img" -C "$OUT/$name/gcov" 2>/dev/null || continue
+		find "$ROOT_PATH/kernel_tracing_library" "$ROOT_PATH/tracing_library" \
+			"$ROOT_PATH/examples" -name '*.gcda' -delete
+		(cd "$OUT/$name/gcov" && find . -name '*.gcda' | while read -r f; do cp "$f" "/${f#./}"; done)
+		if lcov "${LCOV_OPTS[@]}" --capture --directory "$ROOT_PATH/kernel_tracing_library" \
+			--directory "$ROOT_PATH/tracing_library/source" -o "$COV/$name.info" 2>>"$COV/lcov.log"; then
+			infos+=(-a "$COV/$name.info")
+		fi
+	done
+	find "$ROOT_PATH/kernel_tracing_library" "$ROOT_PATH/tracing_library" -name '*.gcda' -delete
+	if [ ${#infos[@]} -gt 0 ] &&
+		lcov "${LCOV_OPTS[@]}" "${infos[@]}" -o "$COV/all.info" 2>>"$COV/lcov.log" &&
+		lcov "${LCOV_OPTS[@]}" --extract "$COV/all.info" '*/kernel_tracing_library/src/*' \
+			'*/tracing_library/source/*' -o "$COV/clltk.info" 2>>"$COV/lcov.log"; then
+		genhtml --quiet --ignore-errors source,inconsistent -o "$COV/html" "$COV/clltk.info" >/dev/null 2>&1 || true
+		echo ""
+		echo "coverage of the clltk kernel code (html: $COV/html/index.html):"
+		lcov --summary "$COV/clltk.info" 2>/dev/null | grep -E "lines|functions|branches" | tee "$COV/summary.txt"
+	else
+		fail "gcov: no coverage data collected (see $COV/lcov.log)"
 	fi
 fi
 

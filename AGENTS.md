@@ -28,7 +28,8 @@ python3 -m unittest discover -v -s ./tests -p 'test_*.py'
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock  # kernel KUnit + e2e in QEMU
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug  # same on kernel-debug (KASAN, lockdep, ...)
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_static.sh      # W=1, sparse, smatch, coccinelle on the modules
-CONTAINER_TARGET=kernel-kcsan ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan  # data races (nightly)
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan  # data races (nightly in CI)
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh --deep    # local only: every kernel profile, LTS, other archs
 
 # Auto-format all code
 ./scripts/container.sh ./scripts/development_helper/format_everything.sh
@@ -137,9 +138,19 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
   public API. KUnit cases run in kernel threads: they do not see the user space filesystem root.
   Single suite or case: `CLLTK_KTEST_FILTER=clltk_context.ctx_dynamic`. The `debug` profile fails
   on any report of the kernel's checkers - do not add allow-lists for clltk findings, fix them.
-- Kernel `kcsan` profile: self-built kernel (`scripts/ci-cd/build_test_kernel.sh kcsan <dir>`,
-  config fragments in `kernel_tracing_library/tests/kernel_configs/`). A race counts only if one of
-  the two racing accesses is made by clltk code; races inside the kernel are listed, not counted.
+- Self-built kernel profiles: one config fragment each in
+  `kernel_tracing_library/tests/kernel_configs/` (`base` and `arch-*` are merged into every one);
+  `step_kernel_test.sh <profile>` builds the kernel on first use (`build_test_kernel.sh`, cached in
+  `build/kernels/<arch>/<profile>-<version>`). `CLLTK_KERNEL_VERSION` selects a known longterm
+  kernel, `CLLTK_KTEST_ARCH` another architecture (cross-built, emulated). Kernel options a fragment
+  asks for are verified after `olddefconfig`: a dropped option fails the build instead of testing a
+  kernel without the checker.
+- The KUnit suites must build on 6.6+: `kunit_irq_compat.h` stands in for
+  `<kunit/run-in-irq-context.h>` (6.18+); avoid names that exist in older kernel headers.
+- `kernel_test_report.py` counts a report only if clltk is involved: KCSAN with a racing access in
+  clltk, kmemleak objects with a clltk frame or an unresolved one (unloaded module), lockdep
+  context reports with clltk above the interrupt boundary; reports before clltk was loaded are
+  listed, not counted. In fault injection boots clltk's own panic is the accepted end.
 - Kernel static analysis (`step_kernel_static.sh`) needs sparse and smatch newer than the distro
   packages; kbuild silently skips too-old checkers, the step fails instead. The kernel-test image
   builds both from pinned commits. Code meant only for compilers goes under `#ifndef __CHECKER__`.

@@ -12,7 +12,11 @@
 /// paths and contexts it is used in, and the kernel's own checkers
 /// (lockdep, DEBUG_ATOMIC_SLEEP, KASAN, kmemleak, ...) report violations.
 
+#if __has_include(<kunit/run-in-irq-context.h>)
 #include <kunit/run-in-irq-context.h>
+#else
+#include "../kunit_irq_compat.h" // kernels before 6.18
+#endif
 #include <kunit/test.h>
 #include <linux/completion.h>
 #include <linux/elf.h>

@@ -108,6 +108,11 @@ container_args+=(--volume "$catch_dir/../.bash_history:/root/.bash_history:z")
 # hardware virtualization for the QEMU based kernel tests, if the host has it
 if [ -e /dev/kvm ]; then
     container_args+=(--device /dev/kvm)
+    # rootless podman drops the supplementary groups, and with them the kvm
+    # group that grants access to /dev/kvm
+    if is_podman $CONTAINER_CMD; then
+        container_args+=(--group-add keep-groups)
+    fi
 fi
 
 container_args+=(--security-opt label=disable)

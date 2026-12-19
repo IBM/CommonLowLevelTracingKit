@@ -61,7 +61,8 @@ RUN \
     echo ""
 
 # Kernel tests (scripts/ci-cd/step_kernel_test.sh): prebuilt Fedora kernels,
-# stock and debug, with build trees and KUnit, plus QEMU to boot them. Scripts
+# stock and debug, with build trees and KUnit, plus QEMU to boot them, and what
+# building a test kernel needs (build_test_kernel.sh; clang for KMSAN). Scripts
 # are skipped: no initramfs or bootloader is needed, QEMU boots the vmlinuz.
 # QEMU matches the image architecture (x86_64 or aarch64): the guest kernel is
 # the Fedora kernel of the same architecture.
@@ -86,6 +87,14 @@ RUN dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install \
     python3-pytz \
     coccinelle \
     sqlite-devel \
+    flex \
+    bison \
+    bc \
+    perl \
+    elfutils-libelf-devel \
+    openssl-devel \
+    lld \
+    llvm \
     && dnf clean all
 
 # Kernel static analysis (scripts/ci-cd/step_kernel_static.sh). The packaged
@@ -112,9 +121,6 @@ RUN git clone https://repo.or.cz/smatch.git /opt/src/smatch && \
 # hash (scripts/container_hash.sh).
 FROM kernel-test as kernel-kcsan
 RUN echo "now build kernel-kcsan-layers"
-RUN dnf -y --setopt=install_weak_deps=False install \
-    flex bison bc perl elfutils-libelf-devel openssl-devel \
-    && dnf clean all
 COPY scripts/ci-cd/build_test_kernel.sh /opt/clltk/scripts/ci-cd/build_test_kernel.sh
 COPY kernel_tracing_library/tests/kernel_configs /opt/clltk/kernel_tracing_library/tests/kernel_configs
 RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh kcsan /opt/clltk-kernels/kcsan
@@ -132,6 +138,18 @@ RUN dnf -y install \
     strace \
     kmod \
     bash-completion
+
+# local deep kernel tests on other architectures (step_kernel_test.sh with
+# CLLTK_KTEST_ARCH): cross compilers for the test kernels and modules, and QEMU
+# for each guest architecture
+RUN dnf -y --setopt=install_weak_deps=False install \
+    gcc-x86_64-linux-gnu \
+    gcc-aarch64-linux-gnu \
+    gcc-s390x-linux-gnu \
+    qemu-system-x86-core \
+    qemu-system-aarch64-core \
+    qemu-system-s390x-core \
+    && dnf clean all
 
 RUN pip3 install \
     scipy \

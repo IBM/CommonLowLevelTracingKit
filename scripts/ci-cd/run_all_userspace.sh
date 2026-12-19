@@ -21,6 +21,8 @@ SKIP_STATIC_ANALYSIS=${CLLTK_SKIP_STATIC_ANALYSIS:-false}
 SKIP_PACKAGE=${CLLTK_SKIP_PACKAGE:-false}
 SKIP_MEMCHECK=${CLLTK_SKIP_MEMCHECK:-false}
 SKIP_GOLDEN=${CLLTK_SKIP_GOLDEN:-false}
+SKIP_SANITIZERS=${CLLTK_SKIP_SANITIZERS:-false}
+DEEP=${CLLTK_DEEP:-false}
 CHECK_VERSION=${CLLTK_CHECK_VERSION:-false}
 STOP_ON_FAILURE=${CLLTK_STOP_ON_FAILURE:-false}
 
@@ -34,6 +36,9 @@ usage() {
     echo "  --skip-package            Skip packaging step"
     echo "  --skip-memcheck           Skip memory check step"
     echo "  --skip-golden             Skip golden format gate (needs a container engine + qemu)"
+    echo "  --skip-sanitizers         Skip the ASan, UBSan and TSan builds"
+    echo "  --deep                    Also run local-only deep checks (tests repeated in"
+    echo "                            random order; CLLTK_DEEP_REPEAT rounds, default 20)"
     echo "  --check-version           Run version validation (for PRs)"
     echo "  --stop-on-failure         Stop immediately on first failure"
     echo "  --help                    Show this help message"
@@ -43,6 +48,8 @@ usage() {
     echo "  CLLTK_SKIP_PACKAGE=true            Skip packaging"
     echo "  CLLTK_SKIP_MEMCHECK=true           Skip memory check"
     echo "  CLLTK_SKIP_GOLDEN=true             Skip golden format gate"
+    echo "  CLLTK_SKIP_SANITIZERS=true         Skip the sanitizer builds"
+    echo "  CLLTK_DEEP=true                    Run the deep checks"
     echo "  CLLTK_CHECK_VERSION=true           Run version validation"
     echo "  CLLTK_STOP_ON_FAILURE=true         Stop on first failure"
     echo ""
@@ -60,6 +67,8 @@ while [[ $# -gt 0 ]]; do
         --skip-package) SKIP_PACKAGE=true; shift ;;
         --skip-memcheck) SKIP_MEMCHECK=true; shift ;;
         --skip-golden) SKIP_GOLDEN=true; shift ;;
+        --skip-sanitizers) SKIP_SANITIZERS=true; shift ;;
+        --deep) DEEP=true; shift ;;
         --check-version) CHECK_VERSION=true; shift ;;
         --stop-on-failure) STOP_ON_FAILURE=true; shift ;;
         --help) usage ;;
@@ -77,12 +86,15 @@ echo "  Skip static analysis: $SKIP_STATIC_ANALYSIS"
 echo "  Skip package:         $SKIP_PACKAGE"
 echo "  Skip memcheck:        $SKIP_MEMCHECK"
 echo "  Skip golden:          $SKIP_GOLDEN"
+echo "  Skip sanitizers:      $SKIP_SANITIZERS"
+echo "  Deep checks:          $DEEP"
 echo "  Check version:        $CHECK_VERSION"
 echo "  Stop on failure:      $STOP_ON_FAILURE"
 echo ""
 
 FAILED_STEPS=()
 PASSED_STEPS=()
+TIMINGS=()
 
 run_step() {
     local name="$1"
@@ -94,13 +106,16 @@ run_step() {
     echo ">>> Running: $name"
     echo "========================================"
     
+    local start=$SECONDS
     if "$SCRIPT_DIR/$script" "$@"; then
         echo "<<< $name: PASSED"
         PASSED_STEPS+=("$name")
+        TIMINGS+=("| $name | passed | $((SECONDS - start)) |")
         return 0
     else
         echo "<<< $name: FAILED"
         FAILED_STEPS+=("$name")
+        TIMINGS+=("| $name | FAILED | $((SECONDS - start)) |")
         if $STOP_ON_FAILURE; then
             echo ""
             echo "Stopping due to --stop-on-failure"
@@ -134,6 +149,9 @@ else
     
     # Step 4: Tests
     run_step "Tests" "step_test.sh" || true
+    if $DEEP; then
+        run_step "Test Repeat" "step_test_repeat.sh" "${CLLTK_DEEP_REPEAT:-20}" || true
+    fi
 
     # Step 4b: Golden format gate (spawns its own build containers; needs qemu)
     if ! $SKIP_GOLDEN; then
@@ -162,6 +180,13 @@ else
         # Step 8: Package Validation
         run_step "Package Validate" "step_package_validate.sh" --skip-srpm-rebuild || true
     fi
+
+    # Step 9: Sanitizers - last: they reconfigure the shared build directory
+    if ! $SKIP_SANITIZERS; then
+        for kind in asan ubsan tsan; do
+            run_step "Sanitizer ($kind)" "step_sanitizers.sh" "$kind" || true
+        done
+    fi
 fi
 
 # =============================================================================
@@ -172,6 +197,10 @@ echo ""
 echo "========================================"
 echo "CI Pipeline Summary"
 echo "========================================"
+echo ""
+echo "| step | result | seconds |"
+echo "|---|---|---|"
+printf '%s\n' "${TIMINGS[@]}"
 echo ""
 
 if [ ${#PASSED_STEPS[@]} -gt 0 ]; then

@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 
 # Build a small test kernel for the kernel tests, for checkers no distro kernel
-# ships with (KCSAN, ...). Architecture: the host's (x86_64 or aarch64).
+# ships with (KCSAN, ...), for the host architecture or cross-compiled for
+# another one (CLLTK_KERNEL_ARCH: x86_64, aarch64, s390x), which QEMU then
+# emulates.
 #
 #   build_test_kernel.sh <profile> <output dir>
 #
@@ -19,11 +21,25 @@
 #                          (as distro kernel-devel packages), plus
 #                          lib/kunit/kunit.ko
 #
+# Kernels before 6.7 have no install-extmod-build: there the output keeps the
+# whole source and build tree (<output dir>/src, <output dir>/build), which is
+# what out-of-tree modules need from them.
+#
+# A fragment may set make variables for the kernel build in a comment line,
+# e.g. "# clltk-make: LLVM=1" (KMSAN needs clang); step_kernel_test.sh builds
+# the modules with the same compiler.
+#
 # Environment:
-#   CLLTK_KERNEL_VERSION  kernel.org version (default below, with its sha256)
-#   CLLTK_KERNEL_SHA256   sha256 of linux-<version>.tar.xz (required if the
-#                         version is changed)
+#   CLLTK_KERNEL_VERSION  kernel.org version (default and known versions below,
+#                         with their sha256)
+#   CLLTK_KERNEL_SHA256   sha256 of linux-<version>.tar.xz (required for a
+#                         version not in the list below)
 #   CLLTK_KERNEL_TARBALL  use this tarball instead of downloading
+#   CLLTK_KERNEL_ARCH     target architecture (default: the host's)
+#
+# The output also has <output dir>/arch (target architecture) and
+# <output dir>/make.vars (make variables for building modules against it:
+# ARCH, CROSS_COMPILE or LLVM=1).
 
 set -euo pipefail
 # relative to this script: it also runs inside a container build, without git
@@ -37,23 +53,44 @@ CONFIGS="$ROOT_PATH/kernel_tracing_library/tests/kernel_configs"
 	exit 2
 }
 
-case "$(uname -m)" in
-x86_64) IMAGE_TARGET=bzImage IMAGE_PATH=arch/x86/boot/bzImage ;;
-aarch64) IMAGE_TARGET=Image IMAGE_PATH=arch/arm64/boot/Image ;;
+TARGET_ARCH="${CLLTK_KERNEL_ARCH:-$(uname -m)}"
+case "$TARGET_ARCH" in
+x86_64) KARCH=x86_64 IMAGE_TARGET=bzImage IMAGE_PATH=arch/x86/boot/bzImage ;;
+aarch64) KARCH=arm64 IMAGE_TARGET=Image IMAGE_PATH=arch/arm64/boot/Image ;;
+s390x) KARCH=s390 IMAGE_TARGET=bzImage IMAGE_PATH=arch/s390/boot/bzImage ;;
 *)
-	echo "unsupported arch $(uname -m)" >&2
+	echo "unsupported arch $TARGET_ARCH" >&2
 	exit 1
 	;;
 esac
 
+# known versions: the default (current stable) and the longterm kernels the
+# local deep tests build (sha256 from kernel.org's sha256sums.asc)
 DEFAULT_VERSION=7.3.6
-DEFAULT_SHA256=8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723
+declare -A KNOWN_SHA256=(
+	[7.3.6]=8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723
+	[6.18.68]=9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
+	[6.12.122]=9996dbb27157f37ead16b49d64fef540a5a49e87165aeb129dd088d1dfc18f3a
+	[6.6.165]=d843e7bf83dda952fd3630f3eca90130898c96727af8801eaf12b5b27d6b4d08
+)
 VERSION="${CLLTK_KERNEL_VERSION:-$DEFAULT_VERSION}"
-if [ "$VERSION" = "$DEFAULT_VERSION" ]; then
-	SHA256="${CLLTK_KERNEL_SHA256:-$DEFAULT_SHA256}"
-else
-	SHA256="${CLLTK_KERNEL_SHA256:?set CLLTK_KERNEL_SHA256 for kernel $VERSION}"
+SHA256="${CLLTK_KERNEL_SHA256:-${KNOWN_SHA256[$VERSION]:-}}"
+[ -n "$SHA256" ] || {
+	echo "unknown kernel $VERSION: set CLLTK_KERNEL_SHA256" >&2
+	exit 2
+}
+# make variables requested by the fragment (e.g. LLVM=1)
+read -r -a MAKE_VARS <<<"$(sed -n 's/^# clltk-make: //p' "$CONFIGS/$PROFILE.config")"
+CROSS=0
+if [ "$TARGET_ARCH" != "$(uname -m)" ]; then
+	CROSS=1
+	MAKE_VARS+=(ARCH="$KARCH")
+	# clang is a cross compiler by itself; gcc needs the cross toolchain
+	[[ " ${MAKE_VARS[*]} " == *" LLVM=1 "* ]] || MAKE_VARS+=(CROSS_COMPILE="$TARGET_ARCH-linux-gnu-")
 fi
+# architecture specific options (serial console, virtio transport), if any
+ARCH_CONFIG=()
+[ -f "$CONFIGS/arch-$TARGET_ARCH.config" ] && ARCH_CONFIG=("$CONFIGS/arch-$TARGET_ARCH.config")
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -72,14 +109,25 @@ mkdir -p "$OUT"
 tar -xf "$TARBALL" -C "$WORK"
 SRC="$WORK/linux-$VERSION"
 BUILD="$WORK/build"
+EXTMOD_BUILD=1
+# Before 6.7 there is no install-extmod-build; for a cross build it would
+# rebuild the host tools for the target. Both keep the source and build tree.
+if [ "$CROSS" = 1 ] || [ ! -x "$SRC/scripts/package/install-extmod-build" ]; then
+	# keep source and build tree, out-of-tree modules use both
+	EXTMOD_BUILD=0
+	mv "$SRC" "$OUT/src"
+	SRC="$OUT/src"
+	BUILD="$OUT/build"
+fi
+kmake() { make -s -C "$SRC" O="$BUILD" "${MAKE_VARS[@]}" "$@"; }
 
 echo "configuring ($PROFILE)..."
-make -s -C "$SRC" O="$BUILD" defconfig
-make -s -C "$SRC" O="$BUILD" kvm_guest.config
-"$SRC/scripts/kconfig/merge_config.sh" -m -O "$BUILD" "$BUILD/.config" \
-	"$CONFIGS/base.config" "$CONFIGS/$PROFILE.config" >/dev/null
+kmake defconfig
+kmake kvm_guest.config
+ARCH="$KARCH" "$SRC/scripts/kconfig/merge_config.sh" -m -O "$BUILD" "$BUILD/.config" \
+	"$CONFIGS/base.config" "${ARCH_CONFIG[@]}" "$CONFIGS/$PROFILE.config" >/dev/null
 "$SRC/scripts/config" --file "$BUILD/.config" --set-str LOCALVERSION "-clltk-$PROFILE"
-make -s -C "$SRC" O="$BUILD" olddefconfig
+kmake olddefconfig
 
 # every requested option must have survived olddefconfig
 missing=0
@@ -95,17 +143,21 @@ while read -r line; do
 			missing=1
 		fi
 	fi
-done < <(cat "$CONFIGS/base.config" "$CONFIGS/$PROFILE.config")
+done < <(cat "$CONFIGS/base.config" "${ARCH_CONFIG[@]}" "$CONFIGS/$PROFILE.config")
 [ "$missing" -eq 0 ] || exit 1
 
 echo "building linux-$VERSION-clltk-$PROFILE ($(nproc) jobs)..."
 START=$SECONDS
-make -s -C "$SRC" O="$BUILD" -j"$(nproc)" "$IMAGE_TARGET" modules
+kmake -j"$(nproc)" "$IMAGE_TARGET" modules
 echo "build took $((SECONDS - START))s"
 cp "$BUILD/$IMAGE_PATH" "$OUT/vmlinuz"
 
-# only what out-of-tree modules need, like a distro kernel-devel package
-make -s -C "$BUILD" run-command \
-	KBUILD_RUN_COMMAND="$SRC/scripts/package/install-extmod-build $OUT/build"
-install -D -m 0644 "$BUILD/lib/kunit/kunit.ko" "$OUT/build/lib/kunit/kunit.ko"
-echo "kernel: $OUT/vmlinuz, module build tree: $OUT/build ($(du -sh "$OUT" | cut -f1) in total)"
+if [ "$EXTMOD_BUILD" = 1 ]; then
+	# only what out-of-tree modules need, like a distro kernel-devel package
+	make -s -C "$BUILD" "${MAKE_VARS[@]}" run-command \
+		KBUILD_RUN_COMMAND="$SRC/scripts/package/install-extmod-build $OUT/build"
+	install -D -m 0644 "$BUILD/lib/kunit/kunit.ko" "$OUT/build/lib/kunit/kunit.ko"
+fi
+echo "$TARGET_ARCH" >"$OUT/arch"
+printf '%s\n' "${MAKE_VARS[@]}" >"$OUT/make.vars"
+echo "kernel: $OUT/vmlinuz ($TARGET_ARCH), module build tree: $OUT/build ($(du -sh "$OUT" | cut -f1) in total)"

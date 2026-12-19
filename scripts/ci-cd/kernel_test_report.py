@@ -24,7 +24,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 TIMESTAMP = re.compile(r"^\[\s*\d+\.\d+\]\s?")
 HEADER = re.compile(
     r"(BUG: |WARNING: |UBSAN: |KASAN: |KFENCE: |Kernel panic|Oops|general protection fault|"
-    r"unreferenced object|soft lockup|hard LOCKUP|detected stall|blocked for more than|"
+    r"unreferenced object|suspected memory leak|soft lockup|hard LOCKUP|detected stall|blocked for more than|"
     r"DEBUG_LOCKS_WARN_ON|detected field-spanning write|scheduling while atomic|"
     r"CommonLowLevelTracingKit:|CLLTK_[A-Z]+_FAILED)"
 )
@@ -53,13 +53,15 @@ def normalize(title):
 
 
 def kind_of(title):
-    for k in ("KCSAN", "KASAN", "UBSAN", "KFENCE", "unreferenced object", "Kernel panic",
+    for k in ("KCSAN", "KASAN", "UBSAN", "KFENCE", "unreferenced object", "suspected memory leak",
+              "Kernel panic",
               "circular locking", "inconsistent lock state", "recursive locking",
               "Invalid wait context", "sleeping function called from invalid context",
               "scheduling while atomic", "field-spanning write", "soft lockup",
               "blocked for more than", "CommonLowLevelTracingKit", "_FAILED"):
         if k in title:
-            return {"unreferenced object": "kmemleak", "CommonLowLevelTracingKit": "clltk error",
+            return {"unreferenced object": "kmemleak", "suspected memory leak": "kmemleak",
+                    "CommonLowLevelTracingKit": "clltk error",
                     "_FAILED": "module load/unload"}.get(k, k)
     return title.split(":")[0]
 
@@ -75,8 +77,39 @@ def kcsan_access_in_clltk(block):
     return False
 
 
+# a backtrace frame without symbol: code of a module that is already unloaded
+# (kmemleak scans after the test unloaded every clltk module)
+UNLOADED_FRAME = re.compile(r"^\s*0x[0-9a-f]{8,}\s*$")
+# where an interrupt entered: frames below it belong to the interrupted code
+IRQ_BOUNDARY = re.compile(r"el1h_64_irq\+|el1_interrupt\+|</IRQ>")
+# reports about the context a lock is taken in: clltk is only responsible if
+# its code runs in that context or holds one of the locks
+CONTEXT_KINDS = ("Invalid wait context", "inconsistent lock state", "circular locking",
+                 "sleeping function called from invalid context", "scheduling while atomic",
+                 "recursive locking")
+
+
+def clltk_in_context(block):
+    """clltk code above the interrupt boundary or in the held locks."""
+    for line in block:
+        if IRQ_BOUNDARY.search(line):
+            return False
+        if OUR_FRAME.search(line):
+            return True
+    return False
+
+
+def first_clltk_line(lines):
+    """Index of the first stage that loads clltk code (every stage but kunit)."""
+    for n, line in enumerate(lines):
+        if "CLLTK_STAGE " in line and line.split("CLLTK_STAGE ", 1)[1].split()[0] != "kunit":
+            return n
+    return len(lines)
+
+
 def parse_reports(lines):
     reports = []
+    clltk_from = first_clltk_line(lines)
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -120,8 +153,26 @@ def parse_reports(lines):
         kind = kind_of(title)
         if kind == "KCSAN" and not kcsan_access_in_clltk(block):
             kind = "KCSAN (kernel internal, not counted)"
+        elif kind == "kmemleak" and "unreferenced object" in title and \
+                not any(OUR_FRAME.search(b) or UNLOADED_FRAME.search(b) for b in block):
+            # allocated by the kernel itself, not on a call path from clltk
+            kind = "kmemleak (kernel internal, not counted)"
+        elif kind in CONTEXT_KINDS and not clltk_in_context(block):
+            # e.g. the kernel's console code in an interrupt that happened to
+            # interrupt a tracepoint: clltk is not in the offending context
+            kind += " (kernel internal, not counted)"
+        elif i < clltk_from:
+            # nothing of clltk was loaded yet: the kernel or the emulation
+            # (e.g. a starved console thread during boot), listed only
+            kind += " (before clltk was loaded, not counted)"
         reports.append((kind, normalize(title), location or "-", block))
         i = j
+    # the "N new suspected memory leaks" line only counts if the leaked objects
+    # themselves are missing from the log (they are judged one by one)
+    if any("unreferenced object" in r[1] for r in reports):
+        reports = [(k + " (summary, not counted)", t, l, b)
+                   if k == "kmemleak" and "suspected memory leak" in t else (k, t, l, b)
+                   for k, t, l, b in reports]
     return reports
 
 
@@ -155,11 +206,22 @@ def main():
         done = any("CLLTK_DONE" in l for l in lines)
         stages = [l.split("CLLTK_STAGE ", 1)[1] for l in lines if "CLLTK_STAGE " in l]
         boot_state = "finished" if done else f"DIED in stage '{stages[-1] if stages else 'boot'}'"
-        if suite != "-":
+        if suite not in ("-", "@faults"):
             st, failed_cases = ktap(lines, suite)
         else:
             st, failed_cases = "-", []
         reports = parse_reports(lines)
+        if suite == "@faults":
+            # fault injection boot: an allocation failure is unrecoverable in
+            # clltk by contract, so its error message and the panic it causes
+            # are the accepted end of this boot - every other report counts
+            controlled = [r for r in reports if r[0] == "clltk error" or
+                          (r[0] == "Kernel panic" and "CommonLowLevelTracingKit" in r[1])]
+            reports = [(k + " (expected: injected fault, not counted)", t, l, b)
+                       if (k, t, l, b) in controlled else (k, t, l, b) for k, t, l, b in reports]
+            if controlled and not done:
+                done = True
+                boot_state = "stopped by clltk's panic on an injected fault (expected)"
         counted = [r for r in reports if "not counted" not in r[0]]
         ok = done and st in ("ok", "-") and not failed_cases and not counted
         failed |= not ok

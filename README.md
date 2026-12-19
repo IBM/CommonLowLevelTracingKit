@@ -298,7 +298,7 @@ The CI pipeline is designed so that everything running on GitHub Actions can als
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock    # Kernel tests (KUnit + e2e) in QEMU
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug    # same on kernel-debug: KASAN, lockdep, kmemleak, ...
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_static.sh        # Kernel static analysis: W=1, sparse, smatch, coccinelle
-CONTAINER_TARGET=kernel-kcsan ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan  # Kernel data races (KCSAN, self-built kernel)
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan    # Kernel data races (KCSAN, self-built kernel)
 ./scripts/container.sh ./scripts/ci-cd/step_static_analysis.sh --all  # Static analysis
 ./scripts/container.sh ./scripts/ci-cd/step_package.sh      # RPM packaging
 ```
@@ -308,6 +308,31 @@ a Podman machine. The kernel tests boot the Fedora kernel of the host
 architecture in QEMU. Without `/dev/kvm` (for example in a Podman machine on a
 Mac) QEMU emulates the CPU in software: the stock profile then takes minutes,
 the debug profile considerably longer.
+
+#### Deep local checks
+
+Both runners take `--deep` for checks that run locally only, mostly on
+self-built kernels (built once and cached in `build/kernels/`; expect an hour
+or more for the kernel part):
+
+```bash
+./scripts/container.sh ./scripts/ci-cd/run_all_userspace.sh --deep  # + tests repeated in random order
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh --deep     # + all kernel profiles below
+```
+
+| Kernel profile | Checks |
+|---|---|
+| `full` | software KASAN, lockdep, preemption and atomic sleep checks, kmemleak, UBSAN; every suite booted repeatedly, a long load/unload soak, and fault injection: one boot per allocation of a module load, each failing exactly that allocation |
+| `rt` | PREEMPT_RT with lockdep |
+| `gcov` | line coverage of the clltk kernel code (`build/kernel_test/gcov/coverage/html`) |
+| `kcsan` | data races |
+| `kmsan` | uninitialized memory (x86_64, cross-built with clang elsewhere) |
+| `full` on 6.18, 6.12, 6.6 | the longterm kernels (`CLLTK_KERNEL_VERSION`) |
+| `plain` on x86_64, aarch64, s390x | the other architectures under emulation (`CLLTK_KTEST_ARCH`); s390x writes big-endian trace files, decoded on the host |
+
+A single profile: `./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh <profile>`;
+the profiles are the config fragments in `kernel_tracing_library/tests/kernel_configs/`.
+Both runners end with a table of each step's duration.
 
 ### Static Analysis
 
