@@ -35,12 +35,17 @@ static int clltk_module_notify(struct notifier_block *nb, unsigned long action, 
 {
 	struct module *const mod = data;
 	(void)nb;
+	// mod->kallsyms is RCU protected because the kernel switches it to the
+	// core symbol table once the module is live. Here it is stable: while
+	// COMING the switch has not happened yet, while GOING it is long done,
+	// and both run in the thread that loads or unloads the module.
+	const struct mod_kallsyms *const kallsyms = rcu_dereference_protected(mod->kallsyms, true);
 	switch (action) {
 	case MODULE_STATE_COMING: // linked, before the module runs its own init
-		_clltk_init_tracing_for_this_module(mod->kallsyms);
+		_clltk_init_tracing_for_this_module(kallsyms);
 		break;
 	case MODULE_STATE_GOING: // being removed
-		_clltk_deinit_tracing_for_this_module(mod->kallsyms);
+		_clltk_deinit_tracing_for_this_module(kallsyms);
 		break;
 	default:
 		break;

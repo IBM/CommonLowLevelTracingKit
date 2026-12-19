@@ -19,6 +19,8 @@
 #include "CommonLowLevelTracingKit/tracing/_meta.h"
 
 #include <linux/kallsyms.h>
+#include <linux/module.h>
+#include <linux/rcupdate.h>
 #include <linux/types.h>
 
 typedef struct {
@@ -36,22 +38,24 @@ typedef struct {
 void _clltk_init_tracing_for_this_module(const struct mod_kallsyms *const);
 __attribute__((constructor(101), used)) static void _clltk_constructor(void)
 {
-	_clltk_init_tracing_for_this_module(THIS_MODULE->kallsyms);
+	// module constructors run while the module is loaded, before its
+	// symbol table is switched: the RCU pointer is stable here
+	_clltk_init_tracing_for_this_module(rcu_dereference_protected(THIS_MODULE->kallsyms, true));
 }
 
 void _clltk_deinit_tracing_for_this_module(const struct mod_kallsyms *const);
 __attribute__((destructor(101), used)) static void _clltk_destructor(void)
 {
-	_clltk_deinit_tracing_for_this_module(THIS_MODULE->kallsyms);
+	_clltk_deinit_tracing_for_this_module(rcu_dereference_protected(THIS_MODULE->kallsyms, true));
 }
 
 #endif
 
 #define _CLLTK_TRACEBUFFER_MACRO_VALUE(_NAME_) _NAME_
 
-#define _CLLTK_STATIC_TRACEBUFFER(_NAME_, _SIZE_)         \
-	static _clltk_tracebuffer_handler_t _clltktb_##_NAME_ \
-		__attribute__((used)) = {{#_NAME_, _SIZE_}, {0, 0}, {_clltk_file_offset_unset, 0}};
+#define _CLLTK_STATIC_TRACEBUFFER(_NAME_, _SIZE_)                                   \
+	static _clltk_tracebuffer_handler_t _clltktb_##_NAME_ __attribute__((used)) = { \
+		{#_NAME_, _SIZE_}, {NULL, NULL}, {NULL, _clltk_file_offset_unset}};
 
 #define _CLLTK_STATIC_TRACEPOINT(_BUFFER_, _FORMAT_, ...)                                     \
 	do {                                                                                      \

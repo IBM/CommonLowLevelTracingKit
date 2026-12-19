@@ -112,9 +112,6 @@ static void fill_file(struct file_t *file, size_t size)
 	pr_debug("> fill_file file(%s) buffer(%s) \n", file->file_name.str, file->name.str);
 	void *empty = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (empty == NULL) {
-		kfree(file->file_name.str);
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("fail to alloc space for file fill");
 	}
 	while (file->file->f_pos < size) {
@@ -126,7 +123,7 @@ static void fill_file(struct file_t *file, size_t size)
 	loff_t pos = 0;
 	while (kernel_read(file->file, empty, PAGE_SIZE, &pos)) {
 		pagecount++;
-	};
+	}
 	kfree(empty);
 }
 
@@ -209,15 +206,12 @@ struct file_t *file_try_get(const char *name)
 
 	file->name.str = kstrndup(name, PATH_MAX, GFP_KERNEL);
 	if (file->name.str == NULL) {
-		kfree(file);
 		ERROR_AND_EXIT("fail to calloc for buffer name");
 	}
 	file->name.size = strnlen(file->name.str, PATH_MAX);
 
 	file->file_name.str = kasprintf(GFP_KERNEL, "%s.%s", file->name.str, EXTENSION);
 	if (file->file_name.str == NULL) {
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("failed to calloc for file name");
 	}
 	file->file_name.size = strnlen(file->file_name.str, PATH_MAX);
@@ -238,9 +232,6 @@ struct file_t *file_try_get(const char *name)
 	// mmap file
 	file->mmapped.ptr = mmap_file(file, file->mmapped.size);
 	if (file->mmapped.ptr == NULL) {
-		kfree(file->name.str);
-		kfree(file->file_name.str);
-		kfree(file);
 		ERROR_AND_EXIT("failed to mmap file");
 	}
 
@@ -266,16 +257,12 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 
 	file->name.str = kstrndup(name, PATH_MAX, GFP_KERNEL);
 	if (file->name.str == NULL) {
-		kfree(file);
-
 		ERROR_AND_EXIT("fail to calloc for buffer name");
 	}
 	file->name.size = strnlen(file->name.str, PATH_MAX);
 
 	file->file_name.str = kasprintf(GFP_KERNEL, "%s.%s", file->name.str, EXTENSION);
 	if (file->file_name.str == NULL) {
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("failed to calloc for file name");
 	}
 	file->file_name.size = strnlen(file->file_name.str, PATH_MAX);
@@ -283,9 +270,6 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 	file->file = open_in_root(file->file_name.str, O_RDWR | O_CREAT | O_EXCL | O_SYNC, 0644);
 	if (IS_ERR(file->file)) {
 		const long err = PTR_ERR(file->file);
-		kfree(file->file_name.str);
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("failed to open file(%ld)", err);
 	}
 
@@ -294,9 +278,6 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 
 	file->mmapped.ptr = mmap_file(file, file_size_aligned);
 	if (IS_ERR(file->mmapped.ptr)) {
-		kfree(file->file_name.str);
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("fail to mmap file");
 	}
 	file->mmapped.size = file_size_aligned;

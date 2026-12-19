@@ -98,7 +98,7 @@ jobs:
             # Kernel tests: everything compiled into the kernel module or a
             # traced module, the decoder used by the end-to-end check, and
             # the test scripts and workflow themselves.
-            if echo "$CHANGED" | grep -qE '^(kernel_tracing_library/|tracing_library/|examples/simple_kernel_module/|decoder_tool/python/|scripts/ci-cd/step_kernel_test\.sh|scripts/ci-cd/kernel_test_report\.py|scripts/container\.sh|\.github/workflows/ci\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(kernel_tracing_library/|tracing_library/|examples/simple_kernel_module/|decoder_tool/python/|scripts/ci-cd/step_kernel_test\.sh|scripts/ci-cd/step_kernel_static\.sh|scripts/container\.Dockerfile|scripts/ci-cd/kernel_test_report\.py|scripts/container\.sh|\.github/workflows/ci\.yml)'; then
               KERNEL=true
             fi
           fi
@@ -345,6 +345,31 @@ jobs:
             build/in_container/**/kernel_test/${{ matrix.profile }}/*.log
             build/in_container/**/kernel_test/${{ matrix.profile }}/e2e/decode*
           if-no-files-found: ignore
+
+  # ============================================
+  # Kernel static analysis: W=1, sparse, smatch, coccinelle against the
+  # kernel build tree (no boot). See scripts/ci-cd/step_kernel_static.sh.
+  # ============================================
+  kernel-static:
+    runs-on: ubuntu-latest
+    needs: [changes, checks]
+    if: |
+      !failure() && !cancelled() &&
+      (github.event_name == 'push' || needs.changes.outputs.kernel == 'true')
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Load kernel-test container
+        uses: ./.github/actions/load-container
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          target: kernel-test
+
+      - name: Kernel static analysis
+        env:
+          CONTAINER_TARGET: kernel-test
+        run: ./scripts/container.sh ./scripts/ci-cd/step_kernel_static.sh
 
   # ============================================
   # Static analysis (clang-tidy + cppcheck, semantic subset)

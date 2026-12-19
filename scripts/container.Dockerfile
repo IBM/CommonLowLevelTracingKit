@@ -82,7 +82,24 @@ RUN dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install \
     xz \
     zstd \
     python3-pytz \
+    coccinelle \
+    sqlite-devel \
     && dnf clean all
+
+# Kernel static analysis (scripts/ci-cd/step_kernel_static.sh). The packaged
+# sparse and smatch are too old for current kernel headers (kbuild silently
+# skips them), so both are built from pinned commits.
+ARG SPARSE_COMMIT=56b9aef7e92602dceb11a8d9e4f17026405edb79
+ARG SMATCH_COMMIT=5189e3fb018b783a26dcb45c02c114c1d1aad290
+RUN git clone https://git.kernel.org/pub/scm/devel/sparse/sparse.git /opt/src/sparse && \
+    git -C /opt/src/sparse checkout -q "$SPARSE_COMMIT" && \
+    make -C /opt/src/sparse -j"$(nproc)" sparse && \
+    install -m 0755 /opt/src/sparse/sparse /usr/local/bin/sparse && \
+    git clone https://repo.or.cz/smatch.git /opt/src/smatch && \
+    git -C /opt/src/smatch checkout -q "$SMATCH_COMMIT" && \
+    make -C /opt/src/smatch -j"$(nproc)" PREFIX=/usr/local smatch && \
+    make -C /opt/src/smatch PREFIX=/usr/local install && \
+    rm -rf /opt/src
 
 FROM ci as kernel
 RUN echo "now build kernel-layers"
