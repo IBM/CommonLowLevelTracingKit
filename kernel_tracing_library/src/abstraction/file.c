@@ -31,6 +31,9 @@ struct file_t {
 	struct {
 		void *ptr;
 		size_t size;
+		/// page cache pages behind the mapping, pinned by find_get_page
+		struct page **pages;
+		size_t page_count;
 	} mmapped;
 	struct {
 		size_t size;
@@ -168,7 +171,9 @@ static void *mmap_file(struct file_t *file, size_t size)
 	}
 
 	pr_debug("< mapped (%pSR) \n", mmap);
-	kfree(pages);
+	// kept: the pages stay pinned while mapped, file_drop releases them
+	file->mmapped.pages = pages;
+	file->mmapped.page_count = pagecount;
 	return mmap;
 }
 
@@ -331,9 +336,47 @@ size_t file_mmap_size(const struct file_t *fh)
 	return fh->mmapped.size;
 }
 
+/// Unmap, unpin, close and free a file that is no longer in the list.
+static void file_release(struct file_t *file)
+{
+	if (file->mmapped.ptr != NULL)
+		vm_unmap_ram(file->mmapped.ptr, file->mmapped.page_count);
+	for (size_t i = 0; i < file->mmapped.page_count; i++) {
+		if (file->mmapped.pages[i] != NULL)
+			put_page(file->mmapped.pages[i]);
+	}
+	kfree(file->mmapped.pages);
+	if (!IS_ERR_OR_NULL(file->file))
+		filp_close(file->file, NULL);
+	kfree(file->file_name.str);
+	kfree(file->name.str);
+	kfree(file);
+}
+
+/// Same contract as in user space: every file_try_get or file_create_temp
+/// counts as one use; the last file_drop closes the file. Tracebuffers drop
+/// their file when their last user detaches (module unload).
 void file_drop(struct file_t **const fh)
 {
 	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
-	// currently we never drop files
-	// this will very likely never be implemented for kernel
+	struct file_t *const file = *fh;
+	if (file == NULL)
+		return;
+	*fh = NULL;
+	if (--file->used > 0)
+		return;
+	list_del(&file->list);
+	file_release(file);
+}
+
+void file_release_all(void)
+{
+	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
+	struct file_t *entry, *tmp;
+	list_for_each_entry_safe(entry, tmp, &context.open_files.list, list)
+	{
+		pr_warn("clltk: trace file %s still in use at unload, closing it\n", entry->file_name.str);
+		list_del(&entry->list);
+		file_release(entry);
+	}
 }

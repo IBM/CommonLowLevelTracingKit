@@ -85,6 +85,7 @@ static void __exit exit_clltk_kf(void)
 {
 	unregister_module_notifier(&clltk_module_nb);
 	dynamic_release();
+	file_release_all();
 	file_root_release();
 	memory_release();
 }

@@ -46,5 +46,9 @@ int file_root_init(const char *directory);
 /// Release the directory resolved by file_root_init(), at module unload.
 void file_root_release(void);
 
+/// Close every trace file still open, at module unload (after all users are
+/// gone; normally none is left).
+void file_release_all(void);
+
 /// Release all dynamic tracebuffers at module unload (dynamic.c).
 void dynamic_release(void);
