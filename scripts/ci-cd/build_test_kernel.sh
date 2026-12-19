@@ -2,8 +2,8 @@
 # Copyright (c) 2026, International Business Machines
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 
-# Build a small x86_64 test kernel for the kernel tests, for checkers no distro
-# kernel ships with (KCSAN, ...).
+# Build a small test kernel for the kernel tests, for checkers no distro kernel
+# ships with (KCSAN, ...). Architecture: the host's (x86_64 or aarch64).
 #
 #   build_test_kernel.sh <profile> <output dir>
 #
@@ -36,6 +36,15 @@ CONFIGS="$ROOT_PATH/kernel_tracing_library/tests/kernel_configs"
 	echo "no config fragment $CONFIGS/$PROFILE.config" >&2
 	exit 2
 }
+
+case "$(uname -m)" in
+x86_64) IMAGE_TARGET=bzImage IMAGE_PATH=arch/x86/boot/bzImage ;;
+aarch64) IMAGE_TARGET=Image IMAGE_PATH=arch/arm64/boot/Image ;;
+*)
+	echo "unsupported arch $(uname -m)" >&2
+	exit 1
+	;;
+esac
 
 DEFAULT_VERSION=7.3.6
 DEFAULT_SHA256=8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723
@@ -91,9 +100,9 @@ done < <(cat "$CONFIGS/base.config" "$CONFIGS/$PROFILE.config")
 
 echo "building linux-$VERSION-clltk-$PROFILE ($(nproc) jobs)..."
 START=$SECONDS
-make -s -C "$SRC" O="$BUILD" -j"$(nproc)" bzImage modules
+make -s -C "$SRC" O="$BUILD" -j"$(nproc)" "$IMAGE_TARGET" modules
 echo "build took $((SECONDS - START))s"
-cp "$BUILD/arch/x86/boot/bzImage" "$OUT/vmlinuz"
+cp "$BUILD/$IMAGE_PATH" "$OUT/vmlinuz"
 
 # only what out-of-tree modules need, like a distro kernel-devel package
 make -s -C "$BUILD" run-command \

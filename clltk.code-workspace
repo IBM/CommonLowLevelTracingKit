@@ -156,70 +156,11 @@
 				"console": "integratedTerminal",
 				"justMyCode": true,
 			},
-			{
-				"name": "attach debug kernel",
-				"type": "gdb",
-				"request": "attach",
-				"cwd": "${workspaceRoot}",
-				"remote": true,
-				"target": ":1234",
-				"stopAtConnect": false,
-				"debugger_args": [
-					"-ex",
-					"set auto-load safe-path ${workspaceFolder}",
-					"-ex",
-					"file ${workspaceFolder}/build_kernel/linux/vmlinux",
-					"-ex",
-					"b do_init_module",
-				]
-			},
 		]
 	},
 	"tasks": {
 		"version": "2.0.0",
 		"tasks": [
-			{
-				"label": "gen_version_header",
-				"type": "shell",
-				"command": "${workspaceFolder}/scripts/ci-cd/gen_version_header.sh",
-				"problemMatcher": [
-					"$gcc"
-				],
-				"options": {
-					"env": {
-						"INITRD_ROOT": "${env:BUILD_CACHE}/build_kernel/rootfs/"
-					}
-				}
-			},
-			{
-				"label": "kernel_build",
-				"type": "shell",
-				"command": "${workspaceFolder}/scripts/ci-cd/build_kernelspace.sh",
-				"dependsOn": ["gen_version_header"],
-				"problemMatcher": [
-					"$gcc"
-				],
-				"options": {
-					"env": {
-						"INITRD_ROOT": "${env:BUILD_CACHE}/build_kernel/rootfs/"
-					}
-				}
-			},
-			{
-				"label": "kernel_debugger",
-				"type": "shell",
-				"command": "${workspaceFolder}/scripts/ci-cd/debug_kernelspace.sh",
-				"isBackground": true,
-				"dependsOn": [
-					"kernel_build"
-				],
-				"options": {
-					"env": {
-						"INITRD_ROOT": "${env:BUILD_CACHE}/rootfs/"
-					}
-				},
-				"problemMatcher": []
-			},
 			{
 				"label": "delete traces",
 				"type": "shell",

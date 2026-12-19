@@ -63,6 +63,8 @@ RUN \
 # Kernel tests (scripts/ci-cd/step_kernel_test.sh): prebuilt Fedora kernels,
 # stock and debug, with build trees and KUnit, plus QEMU to boot them. Scripts
 # are skipped: no initramfs or bootloader is needed, QEMU boots the vmlinuz.
+# QEMU matches the image architecture (x86_64 or aarch64): the guest kernel is
+# the Fedora kernel of the same architecture.
 FROM ci as kernel-test
 RUN echo "now build kernel-test-layers"
 
@@ -75,7 +77,7 @@ RUN dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install \
     kernel-debug-devel \
     kernel-debug-modules-core \
     kernel-debug-modules-internal \
-    qemu-system-x86-core \
+    qemu-system-$(uname -m | sed 's/x86_64/x86/')-core \
     busybox \
     cpio \
     tar \
@@ -88,17 +90,20 @@ RUN dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install \
 
 # Kernel static analysis (scripts/ci-cd/step_kernel_static.sh). The packaged
 # sparse and smatch are too old for current kernel headers (kbuild silently
-# skips them), so both are built from pinned commits.
+# skips them), so both are built from pinned commits. smatch first: its
+# "make install" also installs the older sparse bundled with it, which must not
+# replace the pinned sparse (that one misreads rcu_dereference_protected).
 ARG SPARSE_COMMIT=56b9aef7e92602dceb11a8d9e4f17026405edb79
 ARG SMATCH_COMMIT=5189e3fb018b783a26dcb45c02c114c1d1aad290
-RUN git clone https://git.kernel.org/pub/scm/devel/sparse/sparse.git /opt/src/sparse && \
-    git -C /opt/src/sparse checkout -q "$SPARSE_COMMIT" && \
-    make -C /opt/src/sparse -j"$(nproc)" sparse && \
-    install -m 0755 /opt/src/sparse/sparse /usr/local/bin/sparse && \
-    git clone https://repo.or.cz/smatch.git /opt/src/smatch && \
+RUN git clone https://repo.or.cz/smatch.git /opt/src/smatch && \
     git -C /opt/src/smatch checkout -q "$SMATCH_COMMIT" && \
     make -C /opt/src/smatch -j"$(nproc)" PREFIX=/usr/local smatch && \
     make -C /opt/src/smatch PREFIX=/usr/local install && \
+    git clone https://git.kernel.org/pub/scm/devel/sparse/sparse.git /opt/src/sparse && \
+    git -C /opt/src/sparse checkout -q "$SPARSE_COMMIT" && \
+    make -C /opt/src/sparse -j"$(nproc)" sparse && \
+    install -m 0755 /opt/src/sparse/sparse /usr/local/bin/sparse && \
+    sparse --version | grep -q "${SPARSE_COMMIT:0:7}" && \
     rm -rf /opt/src
 
 # KCSAN test kernel for the nightly kernel tests (step_kernel_test.sh kcsan).
@@ -114,32 +119,8 @@ COPY scripts/ci-cd/build_test_kernel.sh /opt/clltk/scripts/ci-cd/build_test_kern
 COPY kernel_tracing_library/tests/kernel_configs /opt/clltk/kernel_tracing_library/tests/kernel_configs
 RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh kcsan /opt/clltk-kernels/kcsan
 
-FROM ci as kernel
-RUN echo "now build kernel-layers"
-
-RUN dnf -y install \
-    curl \
-    rpm-build \
-    elfutils \
-    clang \
-    lld \
-    llvm \
-    elfutils-libelf-devel \
-    ccache \
-    @development-tools \
-    flex \
-    bison \
-    bc \
-    busybox \
-    strace \
-    cpio \
-    qemu-system-x86 \
-    ncurses-devel \
-    openssl-devel \
-    openssl-devel-engine \
-    kmod
-
-FROM kernel as dev
+# Development image: everything CI uses (user space and kernel), plus tools.
+FROM kernel-test as dev
 RUN echo "now build dev-layers"
 
 RUN dnf -y install \
@@ -148,6 +129,8 @@ RUN dnf -y install \
     lldb \
     perf \
     npm \
+    strace \
+    kmod \
     bash-completion
 
 RUN pip3 install \

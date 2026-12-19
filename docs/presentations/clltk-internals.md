@@ -438,7 +438,8 @@ ctest --test-dir build/ --output-on-failure
 python3 -m unittest discover -v -s ./tests -p 'test_*.py'
 
 # Full CI in container
-./scripts/container.sh ./scripts/ci-cd/run_all.sh
+./scripts/container.sh ./scripts/ci-cd/run_all_userspace.sh   # user space
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh      # kernel
 ```
 
 **Key CMake options:**

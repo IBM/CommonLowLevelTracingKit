@@ -2,10 +2,11 @@
 # Copyright (c) 2024, International Business Machines
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 
-# CI Orchestrator: Run all CI steps
-# Usage: ./scripts/ci-cd/run_all.sh [OPTIONS]
+# CI Orchestrator: run all user space CI steps
+# Usage: ./scripts/ci-cd/run_all_userspace.sh [OPTIONS]
 #
-# This script runs the complete CI pipeline locally, identical to what runs on GitHub Actions.
+# Runs the user space part of the CI pipeline locally, identical to what runs on
+# GitHub Actions. The kernel part has its own runner: run_all_kernel.sh.
 # Each step can also be run independently using the individual step_*.sh scripts.
 #
 # Exit: 0 = all passed, 1 = any failed
@@ -26,7 +27,7 @@ STOP_ON_FAILURE=${CLLTK_STOP_ON_FAILURE:-false}
 usage() {
     echo "Usage: $0 [OPTIONS]"
     echo ""
-    echo "Run the complete CI pipeline locally."
+    echo "Run the user space CI pipeline locally (kernel: run_all_kernel.sh)."
     echo ""
     echo "Options:"
     echo "  --skip-static-analysis    Skip static analysis step"
@@ -46,7 +47,7 @@ usage() {
     echo "  CLLTK_STOP_ON_FAILURE=true         Stop on first failure"
     echo ""
     echo "Examples:"
-    echo "  $0                                  # Run full pipeline"
+    echo "  $0                                  # Run the user space pipeline"
     echo "  $0 --skip-package                   # Skip packaging"
     echo "  $0 --stop-on-failure                # Stop on first error"
     echo "  CLLTK_SKIP_STATIC_ANALYSIS=true $0  # Skip static analysis via env"
@@ -69,7 +70,7 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "========================================"
-echo "CI Pipeline - Full Run"
+echo "CI Pipeline - User Space"
 echo "========================================"
 echo "Options:"
 echo "  Skip static analysis: $SKIP_STATIC_ANALYSIS"

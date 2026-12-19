@@ -98,13 +98,6 @@ if [ -n "${SONAR_TOKEN}" ]; then
     container_args+=(--env "SONAR_TOKEN=${SONAR_TOKEN}")
 fi
 
-if [[ ! -z $PERSITENT_ARTIFACTS ]]; then
-    container_args+=(--volume "${PERSITENT_ARTIFACTS}:$container_workdir/build_kernel/persistent/:z")
-else
-    mkdir -p "$catch_dir/build_kernel/persistent"
-fi
-container_args+=(--env "PERSITENT_ARTIFACTS=$container_workdir/build_kernel/persistent/")
-
 mkdir -p "$catch_dir/traces/"
 container_args+=(--env CLLTK_TRACING_PATH=/tmp/traces/)
 container_args+=(--volume "$catch_dir/traces:/tmp/traces/:z")

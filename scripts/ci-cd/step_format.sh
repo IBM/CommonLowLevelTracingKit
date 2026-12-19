@@ -29,7 +29,8 @@ check_file() {
 
 # Find all C/C++ source files
 files=$(find ./ -type f \
-    \( -not -path "*/build/*" -and -not -path "*/build_kernel/*" -and -not -path "*.mod.c" \) \
+    \( -not -path "*/build/*" -and -not -path "*/build_kernel/*" -and -not -path "*.mod.c" \
+       -and -not -name "*.gen.h" \) \
     -regex '.*\.\(hpp\|h\|cpp\|c\)$')
 
 for file in $files; do

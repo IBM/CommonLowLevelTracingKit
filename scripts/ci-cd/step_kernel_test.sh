@@ -76,8 +76,19 @@ mkdir -p "$OUT"
 # packages
 # ----------------------------------------------------------------------------
 ARCH=$(uname -m)
+# The guest runs the distro kernel of the host architecture; with KVM it runs
+# at native speed, without KVM under software emulation.
 case "$ARCH" in
-x86_64) QEMU_PKG=qemu-system-x86-core QEMU_BIN=qemu-system-x86_64 ;;
+x86_64)
+	QEMU_PKG=qemu-system-x86-core QEMU_BIN=qemu-system-x86_64
+	MACHINE=(-M pc) CONSOLE=ttyS0
+	;;
+aarch64)
+	QEMU_PKG=qemu-system-aarch64-core QEMU_BIN=qemu-system-aarch64
+	# gic-version=max: the best interrupt controller the host (KVM) or the
+	# emulation (TCG) offers
+	MACHINE=(-M virt,gic-version=max) CONSOLE=ttyAMA0
+	;;
 *)
 	echo "unsupported arch $ARCH" >&2
 	exit 1
@@ -141,6 +152,30 @@ else
 	KUNIT_KO=$(ls /lib/modules/"$KVER"/internal/lib/kunit/kunit.ko*)
 fi
 echo "kernel: $KVER"
+
+# QEMU boots an x86 bzImage directly. An arm64 distro vmlinuz is an EFI zboot
+# image: a small EFI stub with the compressed kernel Image as payload, which
+# QEMU cannot boot without firmware - unpack the Image (header: "zimg" at
+# offset 4, payload offset and size at 8 and 12, compression name at 24).
+if [ "$ARCH" = aarch64 ] && [ "$(head -c 8 "$VMLINUZ" | tail -c 4)" = zimg ]; then
+	IMAGE="$OUT/Image"
+	python3 - "$VMLINUZ" "$IMAGE" <<'PY'
+import gzip, subprocess, sys
+data = open(sys.argv[1], "rb").read()
+offset = int.from_bytes(data[8:12], "little")
+size = int.from_bytes(data[12:16], "little")
+kind = data[24:56].split(b"\0")[0].decode()
+payload = data[offset:offset + size]
+if kind == "gzip":
+    image = gzip.decompress(payload)
+elif kind == "zstd":
+    image = subprocess.run(["zstd", "-qdc"], input=payload, check=True, capture_output=True).stdout
+else:
+    raise SystemExit(f"unsupported EFI zboot compression {kind!r}")
+open(sys.argv[2], "wb").write(image)
+PY
+	VMLINUZ="$IMAGE"
+fi
 
 # ----------------------------------------------------------------------------
 # build
@@ -249,14 +284,24 @@ busybox poweroff -f
 INIT
 }
 
-CMDLINE="console=ttyS0 panic=-1 rdinit=/init"
+CMDLINE="console=$CONSOLE panic=-1 rdinit=/init"
 [ "$PROFILE" = debug ] && CMDLINE+=" kasan_multi_shot kmemleak=on preempt=full"
 ACCEL=(-cpu max)
+# pointer authentication with the QARMA algorithm is slow to emulate
+[ "$ARCH" = aarch64 ] && ACCEL=(-cpu max,pauth-impdef=on)
 if [ -w /dev/kvm ]; then
 	ACCEL=(-enable-kvm -cpu host)
+	KVM=1
 	echo "KVM: yes"
 else
+	KVM=0
 	echo "KVM: no (software emulation, slower)"
+fi
+# The arm64 debug kernel uses KASAN_HW_TAGS, which needs the memory tagging
+# extension (MTE). The emulated CPU has it with mte=on; under KVM only if the
+# host CPU has it. Without MTE, KASAN switches itself off (checked below).
+if [ "$ARCH" = aarch64 ] && [ "$KVM" = 0 ]; then
+	MACHINE=("${MACHINE[0]}" "${MACHINE[1]},mte=on")
 fi
 
 # run_boot <name> <kunit filter> <cycles>
@@ -272,7 +317,7 @@ run_boot() {
 	for attempt in 1 2; do
 		truncate -s 0 "$dir/traces.img"
 		truncate -s 128M "$dir/traces.img"
-		timeout "$TIMEOUT" "$QEMU_BIN" -M pc -m 2G -smp "$SMP" -nodefaults -no-user-config \
+		timeout "$TIMEOUT" "$QEMU_BIN" "${MACHINE[@]}" -m 2G -smp "$SMP" -nodefaults -no-user-config \
 			-display none -serial "file:$dir/console.log" -no-reboot "${ACCEL[@]}" \
 			-kernel "$VMLINUZ" -initrd "$dir/initramfs.cpio" \
 			-append "$CMDLINE" -drive "file=$dir/traces.img,format=raw,if=virtio" \
@@ -309,6 +354,19 @@ echo "all boots took $((SECONDS - START))s"
 # ----------------------------------------------------------------------------
 echo ""
 python3 scripts/ci-cd/kernel_test_report.py "$OUT" "${BOOTS[@]}" || FAILED=1
+
+# a checker that did not start reports nothing: the debug profile must not
+# pass without KASAN
+if [ "$PROFILE" = debug ]; then
+	first_log="$OUT/${BOOTS[0]%%=*}/console.log"
+	if ! grep -q "KernelAddressSanitizer initialized" "$first_log"; then
+		if [ "$ARCH" = aarch64 ] && [ "$KVM" = 1 ]; then
+			echo "WARNING: KASAN is off: the host CPU has no MTE, which KASAN_HW_TAGS needs"
+		else
+			fail "KASAN did not start in the debug kernel (see $first_log)"
+		fi
+	fi
+fi
 
 # end-to-end: trace files written by the kernel must decode on the host
 if [ -z "$FILTER" ]; then

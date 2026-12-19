@@ -52,13 +52,21 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 # kbuild drops a checker it considers unusable with only a warning: check first
+case "$(uname -m)" in
+x86_64) SRCARCH=x86 ;;
+aarch64) SRCARCH=arm64 ;;
+*)
+	echo "unsupported arch $(uname -m)" >&2
+	exit 1
+	;;
+esac
 for checker in "$SPARSE" "$SMATCH -p=kernel"; do
 	# shellcheck disable=SC2086
-	if [ "$("$KSRC/scripts/checker-valid.sh" $checker --arch=x86 -mlittle-endian -m64)" != 1 ]; then
+	if [ "$("$KSRC/scripts/checker-valid.sh" $checker --arch=$SRCARCH -mlittle-endian -m64)" != 1 ]; then
 		echo "FAIL: checker \"$checker\" is missing or too old for $KSRC" >&2
 		exit 1
 	fi
-	echo "checker ok: $checker"
+	echo "checker ok: $checker ($(${checker%% *} --version 2>&1 | head -1))"
 done
 command -v spatch >/dev/null || {
 	echo "FAIL: coccinelle (spatch) is missing" >&2

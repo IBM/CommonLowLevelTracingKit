@@ -203,11 +203,12 @@ For C++ googletests are used covering internal functions and API functions. For 
 
 ### Run CI Locally
 
-The CI pipeline is designed so that everything running on GitHub Actions can also be run locally. Each CI step is an independent script:
+The CI pipeline is designed so that everything running on GitHub Actions can also be run locally. Each CI step is an independent script. The user space and the kernel part each have their own runner:
 
 ```bash
-# Run the full CI pipeline (same as GitHub Actions)
-./scripts/container.sh ./scripts/ci-cd/run_all.sh
+# Run the CI pipeline (same as GitHub Actions)
+./scripts/container.sh ./scripts/ci-cd/run_all_userspace.sh   # user space
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh      # kernel (--skip-debug for a quick run)
 
 # Or run individual steps:
 ./scripts/container.sh ./scripts/ci-cd/step_format.sh       # Format check
@@ -217,7 +218,6 @@ The CI pipeline is designed so that everything running on GitHub Actions can als
 ./scripts/container.sh ./scripts/ci-cd/step_sanitizers.sh asan   # AddressSanitizer + LeakSanitizer
 ./scripts/container.sh ./scripts/ci-cd/step_sanitizers.sh ubsan  # UndefinedBehaviorSanitizer
 ./scripts/container.sh ./scripts/ci-cd/step_sanitizers.sh tsan   # ThreadSanitizer
-./scripts/container.sh ./scripts/ci-cd/step_build_kernel_module.sh  # Kernel module build + link check
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock    # Kernel tests (KUnit + e2e) in QEMU
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug    # same on kernel-debug: KASAN, lockdep, kmemleak, ...
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_static.sh        # Kernel static analysis: W=1, sparse, smatch, coccinelle
@@ -225,6 +225,12 @@ CONTAINER_TARGET=kernel-kcsan ./scripts/container.sh ./scripts/ci-cd/step_kernel
 ./scripts/container.sh ./scripts/ci-cd/step_static_analysis.sh --all  # Static analysis
 ./scripts/container.sh ./scripts/ci-cd/step_package.sh      # RPM packaging
 ```
+
+The container runs on x86_64 and arm64 hosts, including Apple Silicon Macs with
+a Podman machine. The kernel tests boot the Fedora kernel of the host
+architecture in QEMU. Without `/dev/kvm` (for example in a Podman machine on a
+Mac) QEMU emulates the CPU in software: the stock profile then takes minutes,
+the debug profile considerably longer.
 
 ### Static Analysis
 
