@@ -47,8 +47,12 @@ static bool is_tracepoint_symbol(const char *const name)
 	return local != NULL && (local[1 + len] == '\0' || local[1 + len] == '.');
 }
 
-static bool section_matcher(const tmp_elf_section_t *const *const section, const char *const name)
+// exactly vector_match_function_t: a call through a pointer of another
+// function type is undefined, and kernels with clang CFI trap on it
+static bool section_matcher(void *const element, void *context)
 {
+	const tmp_elf_section_t *const *const section = element;
+	const char *const name = context;
 	return name != NULL && 0 == strcmp((*section)->name, name);
 }
 

@@ -49,9 +49,13 @@ __attribute__((always_inline)) static inline size_t round_up(size_t value, size_
 static _clltk_tracebuffer_t **tracebufferes = NULL;
 static _Atomic bool system_closed = false; // if true, tracing system is closed
 
-static bool tracebuffer_handler_matcher(const _clltk_tracebuffer_t *const *const vector_entry,
-										const char *const name)
+// has exactly the type vector_find calls it through (vector_match_function_t):
+// calling a function through a pointer of another type is undefined, and
+// kernels with clang CFI trap on it
+static bool tracebuffer_handler_matcher(void *const element, void *context)
 {
+	const _clltk_tracebuffer_t *const *const vector_entry = element;
+	const char *const name = context;
 	return name != NULL && 0 == strcmp((*vector_entry)->name, name);
 }
 
