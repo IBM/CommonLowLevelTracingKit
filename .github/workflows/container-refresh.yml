@@ -34,7 +34,7 @@ jobs:
       - name: Calculate container tag
         id: tag
         run: |
-          MD5_SUM=$(md5sum ./scripts/container.Dockerfile | cut -d' ' -f1)
+          MD5_SUM=$(./scripts/container_hash.sh)
           echo "local_tag=clltk_ci-ci-$MD5_SUM" >> $GITHUB_OUTPUT
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "registry_image=ghcr.io/${REPO_LOWER}/ci:${MD5_SUM}" >> $GITHUB_OUTPUT
@@ -77,7 +77,7 @@ jobs:
       - name: Calculate container tag
         id: tag
         run: |
-          MD5_SUM=$(md5sum ./scripts/container.Dockerfile | cut -d' ' -f1)
+          MD5_SUM=$(./scripts/container_hash.sh)
           echo "local_tag=clltk_ci-kernel-test-$MD5_SUM" >> $GITHUB_OUTPUT
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "registry_image=ghcr.io/${REPO_LOWER}/ci:kernel-test-${MD5_SUM}" >> $GITHUB_OUTPUT

@@ -26,7 +26,7 @@ CONTAINER_USER=${CONTAINER_USER:-$USER_CURRENT} # override if not set
 CONTAINER_CMD=${CONTAINER_CMD:-podman}
 CONTAINER_TARGET=${CONTAINER_TARGET:=dev}
 
-MD5_SUM=($(md5sum ./scripts/container.Dockerfile))
+MD5_SUM=$(./scripts/container_hash.sh)
 
 if is_podman $CONTAINER_CMD ; then
     # podman

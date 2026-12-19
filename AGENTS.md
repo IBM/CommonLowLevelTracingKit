@@ -26,6 +26,8 @@ python3 -m unittest discover -v -s ./tests -p 'test_*.py'
 ./scripts/container.sh ./scripts/ci-cd/step_static_analysis.sh  # clang-tidy + cppcheck
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock  # kernel KUnit + e2e in QEMU
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug  # same on kernel-debug (KASAN, lockdep, ...)
+./scripts/container.sh ./scripts/ci-cd/step_kernel_static.sh      # W=1, sparse, smatch, coccinelle on the modules
+CONTAINER_TARGET=kernel-kcsan ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan  # data races (nightly)
 
 # Auto-format all code
 ./scripts/container.sh ./scripts/development_helper/format_everything.sh
@@ -134,6 +136,13 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
   public API. KUnit cases run in kernel threads: they do not see the user space filesystem root.
   Single suite or case: `CLLTK_KTEST_FILTER=clltk_context.ctx_dynamic`. The `debug` profile fails
   on any report of the kernel's checkers - do not add allow-lists for clltk findings, fix them.
+- Kernel `kcsan` profile: self-built kernel (`scripts/ci-cd/build_test_kernel.sh kcsan <dir>`,
+  config fragments in `kernel_tracing_library/tests/kernel_configs/`). A race counts only if one of
+  the two racing accesses is made by clltk code; races inside the kernel are listed, not counted.
+- Kernel static analysis (`step_kernel_static.sh`) needs sparse and smatch newer than the distro
+  packages; kbuild silently skips too-old checkers, the step fails instead. The kernel-test image
+  builds both from pinned commits. Code meant only for compilers goes under `#ifndef __CHECKER__`.
+- Container images are tagged by `scripts/container_hash.sh` (Dockerfile + every file it COPYs).
 - Test directory name IS the test executable name (e.g., `api.tests/` produces `api.tests` binary).
 - All `.c`/`.cpp` files in a test directory are globbed automatically.
 - `UNITTEST` define unlocks test-only APIs (e.g., `file_reset()`).

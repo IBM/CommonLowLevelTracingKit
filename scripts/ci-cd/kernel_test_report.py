@@ -29,6 +29,11 @@ HEADER = re.compile(
     r"CommonLowLevelTracingKit:|CLLTK_[A-Z]+_FAILED)"
 )
 END = re.compile(r"---\[ end trace|^CLLTK_STAGE|^\s*$")
+# KCSAN reports contain blank lines and end with a line of '='
+KCSAN_END = re.compile(r"^={20,}$|^CLLTK_STAGE")
+# each racing access: "read to ... by task 78 on cpu 1:" / "race at unknown
+# origin, with read to ...", followed by the stack of that access
+KCSAN_ACCESS = re.compile(r"(read|write).* (by task|by interrupt|on cpu)|race at unknown origin")
 OUR_FRAME = re.compile(r"([A-Za-z0-9_.]+)\+0x[0-9a-f]+/0x[0-9a-f]+ \[(clltk[a-z_]*|simple_tracing_test)\]")
 OUR_SOURCE = re.compile(r"(\.\./)*((tracing_library|kernel_tracing_library|abstraction|c-vector)[^\s:]*:\d+)")
 
@@ -48,7 +53,7 @@ def normalize(title):
 
 
 def kind_of(title):
-    for k in ("KASAN", "UBSAN", "KFENCE", "unreferenced object", "Kernel panic",
+    for k in ("KCSAN", "KASAN", "UBSAN", "KFENCE", "unreferenced object", "Kernel panic",
               "circular locking", "inconsistent lock state", "recursive locking",
               "Invalid wait context", "sleeping function called from invalid context",
               "scheduling while atomic", "field-spanning write", "soft lockup",
@@ -57,6 +62,17 @@ def kind_of(title):
             return {"unreferenced object": "kmemleak", "CommonLowLevelTracingKit": "clltk error",
                     "_FAILED": "module load/unload"}.get(k, k)
     return title.split(":")[0]
+
+
+def kcsan_access_in_clltk(block):
+    for k, line in enumerate(block):
+        if KCSAN_ACCESS.search(line):
+            for frame in block[k + 1:k + 3]:
+                if frame.strip() and "+0x" in frame:
+                    if OUR_FRAME.search(frame):
+                        return True
+                    break
+    return False
 
 
 def parse_reports(lines):
@@ -69,12 +85,16 @@ def parse_reports(lines):
             i += 1
             continue
         block = [line]
+        kcsan = "KCSAN:" in line
         j = i + 1
         while j < len(lines) and j < i + 60:
             nxt = lines[j]
             if HEADER.search(nxt) and j > i + 3 and "WARNING: CPU" not in nxt:
                 break
-            if END.search(nxt) and j > i + 1:
+            if kcsan:
+                if KCSAN_END.search(nxt):
+                    break
+            elif END.search(nxt) and j > i + 1:
                 break
             block.append(nxt)
             j += 1
@@ -93,7 +113,14 @@ def parse_reports(lines):
         title = line
         # lockdep and "BUG: sleeping ..." put the useful text on the header
         # line; field-spanning writes on the line before the WARNING
-        reports.append((kind_of(title), normalize(title), location or "-", block))
+        # KCSAN instruments the whole kernel. A race counts if one of the two
+        # racing accesses is made by clltk code (the top frame of its stack);
+        # a race between two accesses inside the kernel, with clltk only as a
+        # caller further down, is listed but not counted
+        kind = kind_of(title)
+        if kind == "KCSAN" and not kcsan_access_in_clltk(block):
+            kind = "KCSAN (kernel internal, not counted)"
+        reports.append((kind, normalize(title), location or "-", block))
         i = j
     return reports
 
@@ -133,9 +160,10 @@ def main():
         else:
             st, failed_cases = "-", []
         reports = parse_reports(lines)
-        ok = done and st in ("ok", "-") and not failed_cases and not reports
+        counted = [r for r in reports if "not counted" not in r[0]]
+        ok = done and st in ("ok", "-") and not failed_cases and not counted
         failed |= not ok
-        rows.append((boot, suite, boot_state, st, failed_cases, len(reports), ok))
+        rows.append((boot, suite, boot_state, st, failed_cases, len(counted), ok))
         for kind, title, loc, block in reports:
             key = (kind, title, loc)
             f = findings.setdefault(key, {"boots": [], "count": 0, "block": block})

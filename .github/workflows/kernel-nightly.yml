@@ -1,0 +1,65 @@
+name: Kernel Nightly
+run-name: Kernel nightly checks
+
+# Kernel checks that need a self-built kernel and take too long for every pull
+# request. The kernel is built once into the kernel-kcsan container image
+# (scripts/container.Dockerfile) and reused until its inputs change.
+#   kcsan: data races (KCSAN), see scripts/ci-cd/step_kernel_test.sh
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # daily 02:17 UTC
+  workflow_dispatch:
+
+env:
+  CI: true
+  CONTAINER_CMD: docker
+  CONTAINER_NON_INTERACTIVE: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  kcsan:
+    runs-on: ubuntu-latest
+    env:
+      CONTAINER_TARGET: kernel-kcsan
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # hosted Linux runners have /dev/kvm, but only root may open it
+      - name: Enable KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+
+      - name: Load kernel-kcsan container
+        uses: ./.github/actions/load-container
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          target: kernel-kcsan
+
+      - name: Kernel tests (kcsan)
+        run: ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan
+
+      - name: Publish report
+        if: always()
+        run: |
+          SUMMARY=$(find build/in_container -path "*kernel_test/kcsan/summary.md" | head -1)
+          [ -n "$SUMMARY" ] && { echo "## Kernel tests (kcsan)"; cat "$SUMMARY"; } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-test-kcsan
+          path: |
+            build/in_container/**/kernel_test/kcsan/**/console.log
+            build/in_container/**/kernel_test/kcsan/*.md
+            build/in_container/**/kernel_test/kcsan/*.log
+          if-no-files-found: ignore

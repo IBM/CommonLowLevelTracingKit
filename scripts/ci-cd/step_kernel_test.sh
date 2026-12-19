@@ -4,7 +4,7 @@
 
 # CI Step: kernel tracing tests in QEMU on a distro kernel.
 #
-#   step_kernel_test.sh [stock|debug]
+#   step_kernel_test.sh [stock|debug|kcsan]
 #
 # Profiles (both use prebuilt Fedora kernels, no kernel build):
 #   stock  Fedora "kernel": what production systems run (no CONFIG_CONSTRUCTORS,
@@ -13,6 +13,10 @@
 #          PROVE_RAW_LOCK_NESTING), DEBUG_ATOMIC_SLEEP, kmemleak, DEBUG_OBJECTS,
 #          lockup detectors, CONFIG_CONSTRUCTORS. The kernel's own checkers
 #          report rule violations; this script only collects them.
+#   kcsan  self-built kernel with KCSAN (data races), see build_test_kernel.sh;
+#          taken from CLLTK_KTEST_KERNEL_DIR (default /opt/clltk-kernels/kcsan,
+#          where the kernel-test container image has it). Only races that
+#          involve clltk code count; races inside the kernel itself are listed.
 #
 # Every KUnit suite runs in its own boot, so a panic or lockdep's
 # "report only the first problem" rule in one suite cannot hide another. Each
@@ -36,6 +40,7 @@
 #   CLLTK_KTEST_JOBS     boots in parallel (default nproc / SMP)
 #   CLLTK_KTEST_OUT      output directory (default build/kernel_test/<profile>)
 #   CLLTK_KTEST_SKIP_INSTALL=1  do not install packages
+#   CLLTK_KTEST_KERNEL_DIR      self-built kernel for kcsan (vmlinuz + build/)
 #
 # Exit: 0 = passed, 1 = failed
 
@@ -47,8 +52,9 @@ PROFILE="${1:-stock}"
 case "$PROFILE" in
 stock) KVARIANT="" ;;
 debug) KVARIANT="debug" ;;
+kcsan) KDIR="$(realpath -m "${CLLTK_KTEST_KERNEL_DIR:-/opt/clltk-kernels/$PROFILE}")" ;;
 *)
-	echo "usage: $0 [stock|debug]" >&2
+	echo "usage: $0 [stock|debug|kcsan]" >&2
 	exit 2
 	;;
 esac
@@ -77,9 +83,12 @@ x86_64) QEMU_PKG=qemu-system-x86-core QEMU_BIN=qemu-system-x86_64 ;;
 	exit 1
 	;;
 esac
-KPKG_PREFIX="kernel${KVARIANT:+-$KVARIANT}"
-PKGS=("$KPKG_PREFIX-core" "$KPKG_PREFIX-devel" "$KPKG_PREFIX-modules-core"
-	"$KPKG_PREFIX-modules-internal" "$QEMU_PKG" busybox cpio tar xz zstd python3-pytz)
+PKGS=("$QEMU_PKG" busybox cpio tar xz zstd python3-pytz)
+if [ -z "${KDIR:-}" ]; then
+	KPKG_PREFIX="kernel${KVARIANT:+-$KVARIANT}"
+	PKGS+=("$KPKG_PREFIX-core" "$KPKG_PREFIX-devel" "$KPKG_PREFIX-modules-core"
+		"$KPKG_PREFIX-modules-internal")
+fi
 # the kernel-test container image has them all (CONTAINER_TARGET=kernel-test)
 if rpm -q "${PKGS[@]}" >/dev/null 2>&1; then
 	CLLTK_KTEST_SKIP_INSTALL=1
@@ -100,22 +109,37 @@ if [ "${CLLTK_KTEST_SKIP_INSTALL:-0}" != 1 ]; then
 	done
 fi
 
-# newest version that has a bootable image, a build tree and kunit.ko
-KVER=""
-SUFFIX="${KVARIANT:++$KVARIANT}"
-for d in $(ls -d /usr/src/kernels/*"$SUFFIX" 2>/dev/null | sort -V -r); do
-	v=$(basename "$d")
-	[ -z "$KVARIANT" ] && [[ "$v" == *+* ]] && continue
-	if [ -f "/lib/modules/$v/vmlinuz" ] && ls /lib/modules/"$v"/internal/lib/kunit/kunit.ko* >/dev/null 2>&1; then
-		KVER=$v
-		break
-	fi
-done
-[ -n "$KVER" ] || {
-	echo "no matching kernel image + build tree + kunit.ko for profile $PROFILE" >&2
-	exit 1
-}
-KSRC="/usr/src/kernels/$KVER"
+if [ -n "${KDIR:-}" ]; then
+	# self-built kernel (build_test_kernel.sh)
+	KSRC="$KDIR/build"
+	VMLINUZ="$KDIR/vmlinuz"
+	KUNIT_KO="$KSRC/lib/kunit/kunit.ko"
+	[ -f "$VMLINUZ" ] && [ -f "$KSRC/Module.symvers" ] && [ -f "$KUNIT_KO" ] || {
+		echo "no $PROFILE kernel in $KDIR; build one with:" >&2
+		echo "  ./scripts/ci-cd/build_test_kernel.sh $PROFILE $KDIR" >&2
+		exit 1
+	}
+	KVER="$(cat "$KSRC/include/config/kernel.release")"
+else
+	# newest version that has a bootable image, a build tree and kunit.ko
+	KVER=""
+	SUFFIX="${KVARIANT:++$KVARIANT}"
+	for d in $(ls -d /usr/src/kernels/*"$SUFFIX" 2>/dev/null | sort -V -r); do
+		v=$(basename "$d")
+		[ -z "$KVARIANT" ] && [[ "$v" == *+* ]] && continue
+		if [ -f "/lib/modules/$v/vmlinuz" ] && ls /lib/modules/"$v"/internal/lib/kunit/kunit.ko* >/dev/null 2>&1; then
+			KVER=$v
+			break
+		fi
+	done
+	[ -n "$KVER" ] || {
+		echo "no matching kernel image + build tree + kunit.ko for profile $PROFILE" >&2
+		exit 1
+	}
+	KSRC="/usr/src/kernels/$KVER"
+	VMLINUZ="/lib/modules/$KVER/vmlinuz"
+	KUNIT_KO=$(ls /lib/modules/"$KVER"/internal/lib/kunit/kunit.ko*)
+fi
 echo "kernel: $KVER"
 
 # ----------------------------------------------------------------------------
@@ -161,7 +185,6 @@ for s in "${SUITES[@]}"; do
 done
 [ -z "$FILTER" ] && BOOTS+=("e2e=-")
 
-KUNIT_KO=$(ls /lib/modules/"$KVER"/internal/lib/kunit/kunit.ko*)
 COMMON="$OUT/common"
 mkdir -p "$COMMON"/{bin,dev,proc,sys,tmp}
 cp "$(command -v busybox)" "$COMMON/bin/busybox"
@@ -251,7 +274,7 @@ run_boot() {
 		truncate -s 128M "$dir/traces.img"
 		timeout "$TIMEOUT" "$QEMU_BIN" -M pc -m 2G -smp "$SMP" -nodefaults -no-user-config \
 			-display none -serial "file:$dir/console.log" -no-reboot "${ACCEL[@]}" \
-			-kernel "/lib/modules/$KVER/vmlinuz" -initrd "$dir/initramfs.cpio" \
+			-kernel "$VMLINUZ" -initrd "$dir/initramfs.cpio" \
 			-append "$CMDLINE" -drive "file=$dir/traces.img,format=raw,if=virtio" \
 			>"$dir/qemu.log" 2>&1 || true
 		# The init script marks its first stage before anything of clltk is

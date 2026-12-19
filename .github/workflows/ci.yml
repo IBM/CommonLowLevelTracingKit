@@ -98,7 +98,7 @@ jobs:
             # Kernel tests: everything compiled into the kernel module or a
             # traced module, the decoder used by the end-to-end check, and
             # the test scripts and workflow themselves.
-            if echo "$CHANGED" | grep -qE '^(kernel_tracing_library/|tracing_library/|examples/simple_kernel_module/|decoder_tool/python/|scripts/ci-cd/step_kernel_test\.sh|scripts/ci-cd/step_kernel_static\.sh|scripts/container\.Dockerfile|scripts/ci-cd/kernel_test_report\.py|scripts/container\.sh|\.github/workflows/ci\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(kernel_tracing_library/|tracing_library/|examples/simple_kernel_module/|decoder_tool/python/|scripts/ci-cd/step_kernel_test\.sh|scripts/ci-cd/step_kernel_static\.sh|scripts/ci-cd/build_test_kernel\.sh|scripts/container\.Dockerfile|scripts/container_hash\.sh|scripts/ci-cd/kernel_test_report\.py|scripts/container\.sh|\.github/workflows/ci\.yml)'; then
               KERNEL=true
             fi
           fi

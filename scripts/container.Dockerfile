@@ -101,6 +101,19 @@ RUN git clone https://git.kernel.org/pub/scm/devel/sparse/sparse.git /opt/src/sp
     make -C /opt/src/smatch PREFIX=/usr/local install && \
     rm -rf /opt/src
 
+# KCSAN test kernel for the nightly kernel tests (step_kernel_test.sh kcsan).
+# Building a kernel takes a while, so it is its own stage: the per pull request
+# jobs use kernel-test and never wait for it. COPY inputs are part of the image
+# hash (scripts/container_hash.sh).
+FROM kernel-test as kernel-kcsan
+RUN echo "now build kernel-kcsan-layers"
+RUN dnf -y --setopt=install_weak_deps=False install \
+    flex bison bc perl elfutils-libelf-devel openssl-devel \
+    && dnf clean all
+COPY scripts/ci-cd/build_test_kernel.sh /opt/clltk/scripts/ci-cd/build_test_kernel.sh
+COPY kernel_tracing_library/tests/kernel_configs /opt/clltk/kernel_tracing_library/tests/kernel_configs
+RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh kcsan /opt/clltk-kernels/kcsan
+
 FROM ci as kernel
 RUN echo "now build kernel-layers"
 
