@@ -9,5 +9,5 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 cat scripts/container.Dockerfile \
-	scripts/ci-cd/build_test_kernel.sh \
-	kernel_tracing_library/tests/kernel_configs/*.config | md5sum | cut -d' ' -f1
+    scripts/ci-cd/build_test_kernel.sh \
+    kernel_tracing_library/tests/kernel_configs/*.config | md5sum | cut -d' ' -f1

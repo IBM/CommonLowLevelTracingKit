@@ -1,6 +1,9 @@
 // Copyright (c) 2024, International Business Machines
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 
+// kernel log messages carry the module name (errors carry "CommonLowLevelTracingKit:")
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
 #include "abstraction/memory.h"
 #include "abstraction/error.h"
 #include "kernel.h"
@@ -132,8 +135,8 @@ void *memory_entry_buffer_get(size_t size)
 	// bigger than the per-CPU buffers: only a caller that may sleep can get one
 	if (context_may_sleep())
 		return kmalloc(size, GFP_KERNEL);
-	pr_warn_once("clltk: dropped a %zu byte entry in atomic context; entry_buffer_size is %zu\n",
-				 size, entry_buffer_size);
+	pr_warn_once("dropped a %zu byte entry in atomic context; entry_buffer_size is %zu\n", size,
+				 entry_buffer_size);
 	return NULL;
 }
 

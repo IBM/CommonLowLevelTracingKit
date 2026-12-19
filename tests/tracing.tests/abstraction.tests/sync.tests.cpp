@@ -422,3 +422,94 @@ TEST(sync, sync_memory_mutex_get_twice)
 	// check error message
 	EXPECT_THAT(std::string(lock1.error_msg), "Resource deadlock avoided");
 }
+TEST(sync, global_atomic_lock_in_thread)
+{
+	std::array<std::unique_ptr<std::thread>, 1024> threads;
+	std::barrier thread_count{threads.size()};
+
+	int counter = 0;
+	auto thread_function = [&thread_count, &counter](const int index) -> void {
+		thread_count.arrive_and_wait();
+		{
+			syn_lock_object_t lock SYNC_CLEANUP(sync_global_atomic_lock_release) =
+				sync_global_atomic_lock_get();
+			EXPECT_TRUE(lock.locked);
+			counter += index;
+		}
+	};
+
+	// start threads
+	for (uint64_t index = 0; index < threads.size(); index++) {
+		auto &thread = threads.at(index);
+		thread = std::make_unique<std::thread>(thread_function, index);
+	}
+
+	// join threads
+	for (auto &thread : threads) {
+		thread->join();
+	}
+
+	// check result
+	{
+		const int n = std::ssize(threads) - 1;
+		const int should_be = n * (n + 1) / 2;
+		EXPECT_EQ(should_be, counter);
+	}
+}
+
+// sync.h: the atomic global lock is independent of the global lock, so code
+// holding the global lock can take it (a tracepoint during tracebuffer setup)
+TEST(sync, global_atomic_lock_while_global_lock_held)
+{
+	syn_lock_object_t global_lock SYNC_CLEANUP(syn_global_lock_release) = sync_global_lock_get();
+	ASSERT_TRUE(global_lock.locked);
+	syn_lock_object_t atomic_lock SYNC_CLEANUP(sync_global_atomic_lock_release) =
+		sync_global_atomic_lock_get();
+	EXPECT_TRUE(atomic_lock.locked);
+}
+
+TEST(sync, release_global_atomic_twice)
+{
+	auto lock = sync_global_atomic_lock_get();
+	EXPECT_TRUE(lock.locked);
+	sync_global_atomic_lock_release(&lock);
+	EXPECT_EXIT(sync_global_atomic_lock_release(&lock), ::testing::ExitedWithCode(1),
+				"clltk unrecoverable");
+}
+
+TEST(sync, memory_mutex_sleepable_in_thread)
+{
+	std::array<std::unique_ptr<std::thread>, 1024> threads;
+	std::barrier thread_count{threads.size()};
+	sync_mutex_t mutex = {};
+	sync_memory_mutex_init(&mutex);
+
+	int counter = 0;
+	auto thread_function = [&thread_count, &counter, &mutex](const int index) -> void {
+		thread_count.arrive_and_wait();
+		{
+			syn_lock_object_t lock SYNC_CLEANUP(sync_memory_mutex_release_sleepable) =
+				sync_memory_mutex_get_sleepable(&mutex);
+			EXPECT_TRUE(lock.locked);
+			counter += index;
+		}
+	};
+
+	// start threads
+	for (uint64_t index = 0; index < threads.size(); index++) {
+		auto &thread = threads.at(index);
+		thread = std::make_unique<std::thread>(thread_function, index);
+	}
+
+	// join threads
+	for (auto &thread : threads) {
+		thread->join();
+	}
+
+	// check result
+	{
+		const int n = std::ssize(threads) - 1;
+		const int should_be = n * (n + 1) / 2;
+		EXPECT_EQ(should_be, counter);
+	}
+}

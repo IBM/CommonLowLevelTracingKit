@@ -135,6 +135,43 @@ static void stack_allocation_test()
 }
 #pragma GCC diagnostic pop
 
+// memory_entry_buffer_get: a buffer for building one trace entry; in user
+// space any size, usable over its whole length until memory_entry_buffer_put
+TEST(memory, entry_buffer_small)
+{
+	const size_t size = 64;
+	auto *const buffer = static_cast<char *>(memory_entry_buffer_get(size));
+	ASSERT_NE(buffer, nullptr);
+	memset(buffer, 'x', size);
+	EXPECT_EQ(buffer[0], 'x');
+	EXPECT_EQ(buffer[size - 1], 'x');
+	memory_entry_buffer_put(buffer);
+}
+
+TEST(memory, entry_buffer_biggest_entry)
+{
+	// the biggest trace entry a ringbuffer accepts is just below UINT16_MAX
+	const size_t size = UINT16_MAX;
+	auto *const buffer = static_cast<char *>(memory_entry_buffer_get(size));
+	ASSERT_NE(buffer, nullptr);
+	memset(buffer, 'x', size);
+	EXPECT_EQ(buffer[size - 1], 'x');
+	memory_entry_buffer_put(buffer);
+}
+
+TEST(memory, entry_buffer_several_at_once)
+{
+	// a thread may build an entry while another one does (and a signal
+	// handler may trace while its thread does): buffers must not be shared
+	auto *const first = static_cast<char *>(memory_entry_buffer_get(4096));
+	auto *const second = static_cast<char *>(memory_entry_buffer_get(4096));
+	ASSERT_NE(first, nullptr);
+	ASSERT_NE(second, nullptr);
+	EXPECT_NE(first, second);
+	memory_entry_buffer_put(second);
+	memory_entry_buffer_put(first);
+}
+
 TEST(memory, stack_allocation)
 {
 	stack_allocation_test();

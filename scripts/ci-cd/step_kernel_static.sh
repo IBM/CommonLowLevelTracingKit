@@ -37,13 +37,13 @@ SMATCH="${CLLTK_SMATCH:-smatch}"
 
 KSRC=""
 for d in $(ls -d /usr/src/kernels/* 2>/dev/null | sort -V -r); do
-	[[ "$d" == *+* ]] && continue
-	KSRC=$d
-	break
+    [[ "$d" == *+* ]] && continue
+    KSRC=$d
+    break
 done
 [ -n "$KSRC" ] || {
-	echo "no kernel build tree in /usr/src/kernels (install kernel-devel)" >&2
-	exit 1
+    echo "no kernel build tree in /usr/src/kernels (install kernel-devel)" >&2
+    exit 1
 }
 echo "kernel tree: $KSRC"
 
@@ -56,67 +56,67 @@ case "$(uname -m)" in
 x86_64) SRCARCH=x86 ;;
 aarch64) SRCARCH=arm64 ;;
 *)
-	echo "unsupported arch $(uname -m)" >&2
-	exit 1
-	;;
+    echo "unsupported arch $(uname -m)" >&2
+    exit 1
+    ;;
 esac
 for checker in "$SPARSE" "$SMATCH -p=kernel"; do
-	# shellcheck disable=SC2086
-	if [ "$("$KSRC/scripts/checker-valid.sh" $checker --arch=$SRCARCH -mlittle-endian -m64)" != 1 ]; then
-		echo "FAIL: checker \"$checker\" is missing or too old for $KSRC" >&2
-		exit 1
-	fi
-	echo "checker ok: $checker ($(${checker%% *} --version 2>&1 | head -1))"
+    # shellcheck disable=SC2086
+    if [ "$("$KSRC/scripts/checker-valid.sh" $checker --arch=$SRCARCH -mlittle-endian -m64)" != 1 ]; then
+        echo "FAIL: checker \"$checker\" is missing or too old for $KSRC" >&2
+        exit 1
+    fi
+    echo "checker ok: $checker ($(${checker%% *} --version 2>&1 | head -1))"
 done
 command -v spatch >/dev/null || {
-	echo "FAIL: coccinelle (spatch) is missing" >&2
-	exit 1
+    echo "FAIL: coccinelle (spatch) is missing" >&2
+    exit 1
 }
 
 MODULE_DIR="$ROOT_PATH/kernel_tracing_library/src"
 SYMVERS="$MODULE_DIR/Module.symvers"
 DIRS=("$MODULE_DIR" "$ROOT_PATH/kernel_tracing_library/tests/kunit"
-	"$ROOT_PATH/examples/simple_kernel_module")
+    "$ROOT_PATH/examples/simple_kernel_module")
 
 # make_module <dir> <target> <extra make args...>: clean, then make target
 make_module() {
-	local dir=$1 target=$2
-	shift 2
-	local extra=(KBUILD_EXTRA_SYMBOLS="$SYMVERS")
-	[ "$dir" = "$MODULE_DIR" ] && extra=(CLLTK_KUNIT=1)
-	make -s -C "$KSRC" M="$dir" clean >/dev/null 2>&1 || true
-	make -C "$KSRC" M="$dir" "${extra[@]}" "$@" "$target" 2>&1
+    local dir=$1 target=$2
+    shift 2
+    local extra=(KBUILD_EXTRA_SYMBOLS="$SYMVERS")
+    [ "$dir" = "$MODULE_DIR" ] && extra=(CLLTK_KUNIT=1)
+    make -s -C "$KSRC" M="$dir" clean >/dev/null 2>&1 || true
+    make -C "$KSRC" M="$dir" "${extra[@]}" "$@" "$target" 2>&1
 }
 
 # the other modules link against the symbols of the clltk module
 (cd "$MODULE_DIR" && make -s KERNEL_SRC="$KSRC" CLLTK_KUNIT=1 modules) >"$OUT/build.log" 2>&1 || {
-	tail -20 "$OUT/build.log"
-	echo "FAIL: module build failed"
-	exit 1
+    tail -20 "$OUT/build.log"
+    echo "FAIL: module build failed"
+    exit 1
 }
 cp "$SYMVERS" "$OUT/Module.symvers"
 
 FINDINGS=0
 # run_check <name> <make target> <finding regex> <make args...>
 run_check() {
-	local name=$1 target=$2 pattern=$3
-	shift 3
-	for dir in "${DIRS[@]}"; do
-		local log
-		log="$OUT/$name-$(basename "$dir").log"
-		make_module "$dir" "$target" "$@" >"$log" || true
-		# the clltk module was cleaned: restore its symbols for the others
-		cp "$OUT/Module.symvers" "$SYMVERS"
-		local found
-		found=$(grep -E "$pattern" "$log" | grep -v "pahole version" | sort -u || true)
-		if [ -n "$found" ]; then
-			echo "FAIL: $name in $(basename "$dir"):"
-			echo "$found" | sed 's/^/    /'
-			FINDINGS=1
-		else
-			echo "ok:   $name in $(basename "$dir")"
-		fi
-	done
+    local name=$1 target=$2 pattern=$3
+    shift 3
+    for dir in "${DIRS[@]}"; do
+        local log
+        log="$OUT/$name-$(basename "$dir").log"
+        make_module "$dir" "$target" "$@" >"$log" || true
+        # the clltk module was cleaned: restore its symbols for the others
+        cp "$OUT/Module.symvers" "$SYMVERS"
+        local found
+        found=$(grep -E "$pattern" "$log" | grep -v "pahole version" | sort -u || true)
+        if [ -n "$found" ]; then
+            echo "FAIL: $name in $(basename "$dir"):"
+            echo "$found" | sed 's/^/    /'
+            FINDINGS=1
+        else
+            echo "ok:   $name in $(basename "$dir")"
+        fi
+    done
 }
 
 COMPILER='warn:|error:|warning:'
@@ -131,8 +131,8 @@ run_check coccinelle coccicheck '\.[ch]:[0-9]+:[0-9-]+: ' MODE=report J="$(nproc
 
 echo ""
 if [ "$FINDINGS" -ne 0 ]; then
-	echo "FAILED: static analysis findings (logs in $OUT)"
-	exit 1
+    echo "FAILED: static analysis findings (logs in $OUT)"
+    exit 1
 fi
 echo "PASSED: W=1, sparse, smatch and coccinelle report nothing"
 exit 0

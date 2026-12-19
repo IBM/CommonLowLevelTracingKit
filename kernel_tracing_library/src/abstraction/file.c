@@ -1,6 +1,9 @@
 // Copyright (c) 2024, International Business Machines
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 
+// kernel log messages carry the module name (errors carry "CommonLowLevelTracingKit:")
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
 #include "abstraction/file.h"
 #include "abstraction/error.h"
 #include "abstraction/info.h"
@@ -66,7 +69,7 @@ int file_root_init(const char *directory)
 {
 	const int rc = kern_path(directory, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &context.root);
 	if (rc != 0) {
-		pr_err("clltk: tracing_path \"%s\" is not a usable directory (%d)\n", directory, rc);
+		pr_err("tracing_path \"%s\" is not a usable directory (%d)\n", directory, rc);
 		return rc;
 	}
 	context.root_valid = true;
@@ -375,7 +378,7 @@ void file_release_all(void)
 	struct file_t *entry, *tmp;
 	list_for_each_entry_safe(entry, tmp, &context.open_files.list, list)
 	{
-		pr_warn("clltk: trace file %s still in use at unload, closing it\n", entry->file_name.str);
+		pr_warn("trace file %s still in use at unload, closing it\n", entry->file_name.str);
 		list_del(&entry->list);
 		file_release(entry);
 	}

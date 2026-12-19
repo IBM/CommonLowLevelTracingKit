@@ -1,6 +1,9 @@
 // Copyright (c) 2026, International Business Machines
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 
+// kernel log messages carry the module name (errors carry "CommonLowLevelTracingKit:")
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
 /// Dynamic tracebuffers in the kernel.
 ///
 /// User space opens and closes a dynamic tracebuffer on every
@@ -89,8 +92,8 @@ static _clltk_tracebuffer_handler_t *create(const char *name, size_t size)
 	_clltk_tracebuffer_deinit(handler);
 	handler_free(handler);
 	if (existing == NULL)
-		pr_warn_once("clltk: more than %d dynamic tracebuffers, \"%s\" not created\n",
-					 DYNAMIC_SLOTS, name);
+		pr_warn_once("more than %d dynamic tracebuffers, \"%s\" not created\n", DYNAMIC_SLOTS,
+					 name);
 	return existing;
 }
 
@@ -100,7 +103,7 @@ void dynamic_add_to_ringbuffer(const char *name, const void *entry, size_t size)
 	if (handler == NULL) {
 		if (!context_may_sleep()) {
 			atomic64_inc(&dropped);
-			pr_warn_once("clltk: dynamic tracebuffer \"%s\" does not exist and cannot be "
+			pr_warn_once("dynamic tracebuffer \"%s\" does not exist and cannot be "
 						 "created in atomic context; entry dropped\n",
 						 name);
 			return;
@@ -134,5 +137,5 @@ void dynamic_release(void)
 	}
 	const s64 lost = atomic64_read(&dropped);
 	if (lost > 0)
-		pr_info("clltk: %lld dynamic tracepoint entries dropped in atomic context\n", lost);
+		pr_info("%lld dynamic tracepoint entries dropped in atomic context\n", lost);
 }
