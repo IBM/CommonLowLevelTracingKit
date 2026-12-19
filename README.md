@@ -117,6 +117,13 @@ The `clltk` command-line tool provides several commands for working with tracebu
 
 **Security and Access Rights**: If the access rights to the trace files are not properly configured, an attacker could exploit this vulnerability for a **denial-of-service (DoS) attack**. It is essential to set up correct permissions to prevent unauthorized access.
 
+**Kernel Trace Directory**: The kernel module writes its trace files to `tracing_path`, `/tmp/` by default. In a directory that other users can write to, any local user can create a trace file before the module does; the module then uses that file, and a corrupted one can **crash the whole machine**. On multi-user systems, load the module with a directory only root can write to:
+
+```bash
+mkdir -p /var/lib/clltk && chmod 0755 /var/lib/clltk
+insmod clltk_kernel_tracing.ko tracing_path=/var/lib/clltk/
+```
+
 **Unencrypted Data**: The user is solely responsible for determining which information is traced and stored in these files. Please note that this information is **stored unencrypted**, so ensure that sensitive data is not included in the trace logs unless proper precautions are in place.
 
 ## Constrains
