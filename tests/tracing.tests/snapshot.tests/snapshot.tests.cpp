@@ -26,6 +26,10 @@ class SnapshotTest : public ::testing::Test
 
   protected:
 	fs::path temp_dir;
+	// CLLTK_TRACING_PATH before the test: the test overrides it with its own
+	// directory, so the snapshot does not depend on what earlier tests left in
+	// a shared trace directory, and restores it afterwards
+	std::optional<std::string> previous_tracing_path;
 	static constexpr unsigned int seed = 0;
 	void SetUp() override
 	{
@@ -37,7 +41,9 @@ class SnapshotTest : public ::testing::Test
 			std::chrono::duration_cast<std::chrono::milliseconds>(time_point).count();
 		temp_dir = fs::temp_directory_path() / ("SnapshotTest_" + std::to_string(millis));
 		EXPECT_TRUE(fs::create_directory(temp_dir));
-		EXPECT_EQ(0, setenv("CLLTK_TRACING_PATH", temp_dir.c_str(), 0));
+		if (const char *const previous = getenv("CLLTK_TRACING_PATH"))
+			previous_tracing_path = previous;
+		EXPECT_EQ(0, setenv("CLLTK_TRACING_PATH", temp_dir.c_str(), 1));
 		for (int i = 0; i < 32; i++) {
 			std::string file_name =
 				"newFile"s + std::to_string(i) + " _" + std::to_string(dist(engine)) + ".bin"s;
@@ -50,7 +56,10 @@ class SnapshotTest : public ::testing::Test
 	}
 	void TearDown() override
 	{
-		EXPECT_EQ(0, unsetenv("CLLTK_TRACING_PATH"));
+		if (previous_tracing_path)
+			EXPECT_EQ(0, setenv("CLLTK_TRACING_PATH", previous_tracing_path->c_str(), 1));
+		else
+			EXPECT_EQ(0, unsetenv("CLLTK_TRACING_PATH"));
 		if (fs::exists(temp_dir)) {
 			fs::remove_all(temp_dir);
 		}
