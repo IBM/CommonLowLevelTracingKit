@@ -32,9 +32,17 @@ fi
 echo "C/C++ tests: PASSED"
 echo ""
 
-# Python tests
+# Python tests: in parallel processes when pytest-xdist is there (the CI
+# image has it), one per CPU - most of their time is waiting for processes
+# they start. pytest runs the unittest test cases unchanged; without
+# pytest-xdist they run one at a time.
 echo "Running Python tests..."
-if ! python3 -m unittest discover -v -s "./tests" -p 'test_*.py'; then
+if python3 -c "import xdist" 2>/dev/null; then
+    PYTHON_TESTS=(python3 -m pytest -n auto -q -p no:cacheprovider -o pythonpath=tests tests/)
+else
+    PYTHON_TESTS=(python3 -m unittest discover -v -s "./tests" -p 'test_*.py')
+fi
+if ! "${PYTHON_TESTS[@]}"; then
     echo "FAILED: Python tests failed"
     exit 1
 fi

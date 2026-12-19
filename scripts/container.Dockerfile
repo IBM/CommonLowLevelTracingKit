@@ -53,7 +53,9 @@ RUN update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/cl
 RUN pip3 install \
     numpy \
     pandas \
-    pytz
+    pytz \
+    pytest \
+    pytest-xdist
 
 RUN \
     echo "[safe]" >> ~/.gitconfig &&\

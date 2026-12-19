@@ -14,6 +14,8 @@ ctest --test-dir build/ --output-on-failure
 
 # Run Python integration tests
 python3 -m unittest discover -v -s ./tests -p 'test_*.py'
+# ... or in parallel (as step_test.sh does when pytest-xdist is installed)
+python3 -m pytest -n auto -o pythonpath=tests tests/
 
 # Full CI pipeline in container (same as GitHub Actions)
 ./scripts/container.sh ./scripts/ci-cd/run_all_userspace.sh   # user space
@@ -132,6 +134,9 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
 
 - C++ tests: Google Test 1.12.1 (fetched via CMake FetchContent). Tests compile with `-O0` and `-DUNITTEST`.
 - Python tests: `unittest.TestCase`. Always set `CLLTK_TRACING_PATH` to temp dirs in `setUp()`.
+  They run in parallel processes in CI (pytest-xdist): never share files between tests. CMake
+  calls through `helpers.run_command` take turns on the shared build directory (`build_dir_lock`);
+  `process()` builds in a directory per test worker.
 - Kernel tests: KUnit, run by `scripts/ci-cd/step_kernel_test.sh` in QEMU on Fedora kernels.
   `kernel_tracing_library/tests/internal/` is built INTO the module with `make CLLTK_KUNIT=1`
   (reaches internals); `kernel_tracing_library/tests/kunit/` is a separate module using only the

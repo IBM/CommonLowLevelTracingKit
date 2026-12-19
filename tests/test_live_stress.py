@@ -340,6 +340,16 @@ class TestLiveExtremeStress(LiveTestCase):
             finally:
                 writer_done.set()
 
+        # the decoder's output, read while it runs
+        output_lines = []
+
+        def reader_thread():
+            for raw in decoder_proc.stdout:
+                output_lines.append(raw.decode("utf-8", errors="replace"))
+
+        reader = threading.Thread(target=reader_thread, daemon=True)
+        reader.start()
+
         try:
             time.sleep(0.3)
 
@@ -349,10 +359,22 @@ class TestLiveExtremeStress(LiveTestCase):
 
             self.assertIsNone(writer_error, f"Writer error: {writer_error}")
 
-            time.sleep(1)
+            # Stop the decoder once it has output the last message (not after a
+            # fixed time: on a loaded machine, e.g. with the tests running in
+            # parallel, it may need longer). After 10 s stop anyway; the counts
+            # below then show what is missing.
+            if messages_written:
+                last = messages_written[-1]
+                deadline = time.time() + 10
+                while time.time() < deadline and not any(
+                    last in line for line in output_lines[-100:]
+                ):
+                    time.sleep(0.05)
 
             decoder_proc.send_signal(signal.SIGINT)
-            stdout, stderr = decoder_proc.communicate(timeout=5)
+            decoder_proc.wait(timeout=5)
+            reader.join(timeout=5)
+            stderr = decoder_proc.stderr.read()
 
             stderr_text = stderr.decode("utf-8")
 

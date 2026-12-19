@@ -127,7 +127,7 @@ run_step() {
     fi
 }
 
-# Same jobs as CI: kernel-static, kernel (stock), kernel (debug); kcsan nightly
+# Same as CI: kernel (stock, with static analysis), kernel (debug); kcsan nightly
 if ! $SKIP_STATIC; then
     run_step "Kernel Static Analysis" "step_kernel_static.sh" || true
 fi
