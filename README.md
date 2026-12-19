@@ -89,6 +89,83 @@ Open the file in https://ui.perfetto.dev to see tracepoints as instant events
 and spans as async begin/end pairs on a timeline - including spans that were
 still open when the process ended.
 
+## Kernel modules
+
+Kernel modules use the same header and the same macros as user space. The
+tracing itself runs in a separate module, `clltk_kernel_tracing.ko`, which
+your module links against.
+
+1. Build the clltk module against your kernel's build tree (from its own
+   directory, not with `make -C`: its Makefile derives paths from `$PWD`):
+   ```bash
+   cd kernel_tracing_library/src
+   make KERNEL_SRC=/lib/modules/$(uname -r)/build modules
+   ```
+2. Build your module with `CommonLowLevelTracingKit/tracing/tracing.h` on its
+   include path, and with the clltk module's symbols:
+   ```bash
+   make -C /lib/modules/$(uname -r)/build M=$PWD \
+       KBUILD_EXTRA_SYMBOLS=<clltk>/kernel_tracing_library/src/Module.symvers modules
+   ```
+   `examples/simple_kernel_module` shows a complete module and its `Kbuild`.
+3. Load the clltk module first, then yours:
+   ```bash
+   insmod clltk_kernel_tracing.ko tracing_path=/var/lib/clltk/
+   insmod your_module.ko
+   ```
+   Tracebuffers and tracepoints of a module are registered when it loads.
+4. Decode the `.clltk_ktrace` files in `tracing_path` like user space traces.
+
+### Module parameters
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `tracing_path` | `/tmp/` | Directory for the trace files. It is resolved once, when the module loads, so it must exist then; otherwise loading fails. See [Security Considerations](#security-considerations) before you use a directory that other users can write to. |
+| `entry_buffer_size` | `4096` | Bytes per CPU and context level for building trace entries that are too big for the stack. In interrupt and other atomic contexts, a bigger entry is dropped. |
+
+### What can be called where
+
+| API | Task context | Softirq, hardirq | NMI |
+|---|---|---|---|
+| `CLLTK_TRACEPOINT`, `CLLTK_TRACEPOINT_DUMP`, `CLLTK_SPAN_BEGIN` / `_END` | yes | yes | yes, dropped if the tracebuffer is busy on that CPU |
+| `CLLTK_DYN_TRACEPOINT` into an existing tracebuffer | yes | yes | yes, dropped if busy |
+| `CLLTK_DYN_TRACEPOINT` into a tracebuffer that does not exist yet | yes, creates it | entry dropped | entry dropped |
+| `clltk_dynamic_tracebuffer_creation`, `clltk_dynamic_tracebuffer_clear` | yes | no | no |
+| `CLLTK_TRACEPOINT_FMT` | not available in the kernel (C++ only) | | |
+
+Dynamic tracebuffers stay open until the clltk module is unloaded; at most 64
+can exist at the same time. If your module traces dynamically from interrupt
+context, create its tracebuffers first, from task context, for example in its
+init function:
+
+```c
+clltk_dynamic_tracebuffer_creation("my_irq_trace", 64 * 1024);
+```
+
+The number of dropped dynamic entries is written to the kernel log when the
+clltk module is unloaded.
+
+### Unrecoverable errors
+
+On an unrecoverable error (for example, out of memory while creating a
+tracebuffer) clltk calls `panic()` by default. A module can replace that with
+its own handler:
+
+```c
+static void my_handler(const char *message)
+{
+	/* save state, then stop - the handler must not return */
+	panic("%s", message);
+}
+
+clltk_set_unrecoverable_error_handler(my_handler); /* in module init */
+clltk_set_unrecoverable_error_handler(NULL);       /* before your module unloads */
+```
+
+If the handler returns, clltk panics anyway. User space programs instead
+override the weak `clltk_unrecoverbale_error_callback`; kernel modules cannot,
+because a weak symbol is not overridden across modules.
+
 ## CLI Tool Commands
 
 The `clltk` command-line tool provides several commands for working with tracebuffers:
