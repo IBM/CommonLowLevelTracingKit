@@ -36,7 +36,9 @@ Kernel tracing tested and hardened; CI faster.
 - test: `SnapshotTest` no longer depends on test order; unit tests for the new abstraction
   functions; the local runners repeat tests in random order and run the sanitizers.
 - ci: kernel jobs on a prebuilt `kernel-test` image with KVM (stock with static analysis, debug)
-  replace the module build and runtime jobs. Python tests run in parallel (pytest-xdist), the
+  replace the module build and runtime jobs; per pull request also KCSAN, KMSAN, the longterm
+  kernels 6.12 and 6.6, and coverage with a 70 % gate, on kernels prebuilt into one image each;
+  nightly fault injection, repeats and a soak, PREEMPT_RT, and an s390x guest. Python tests run in parallel (pytest-xdist), the
   critical path of the CI run. The local runner is split into `run_all_userspace.sh` and
   `run_all_kernel.sh`; both run on arm64 hosts too. Removed the superseded 5.10 kernel scripts.
 - docs: kernel modules in the README, a warning about a world-writable `tracing_path`, and the
