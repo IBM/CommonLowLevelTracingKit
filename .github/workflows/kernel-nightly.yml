@@ -10,6 +10,8 @@ run-name: Kernel nightly checks
 #         allocation of a module load from the end of the kernel's module
 #         loader to past clltk's registration, one per boot
 #   rt:   PREEMPT_RT with lockdep
+#   nopreempt: no preemption counter (6.12), as throughput distribution
+#         kernels: sleeping where preemption is held off goes unreported there
 #   s390x: big-endian guest, emulated; its trace files are decoded on x86
 # See scripts/ci-cd/step_kernel_test.sh and run_all_kernel.sh --deep.
 
@@ -44,6 +46,10 @@ jobs:
             image: kernel-rt
             profile: rt
             env: CLLTK_KTEST_TIMEOUT=900
+          - name: nopreempt
+            image: kernel-nopreempt
+            profile: nopreempt
+            env: CLLTK_KERNEL_VERSION=6.12.122
           - name: s390x
             image: kernel-s390x
             profile: plain

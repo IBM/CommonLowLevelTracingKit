@@ -104,12 +104,19 @@ run_check() {
     for dir in "${DIRS[@]}"; do
         local log
         log="$OUT/$name-$(basename "$dir").log"
-        make_module "$dir" "$target" "$@" >"$log" || true
+        local rc=0
+        make_module "$dir" "$target" "$@" >"$log" || rc=$?
         # the clltk module was cleaned: restore its symbols for the others
         cp "$OUT/Module.symvers" "$SYMVERS"
         local found
         found=$(grep -E "$pattern" "$log" | grep -v "pahole version" | sort -u || true)
-        if [ -n "$found" ]; then
+        if [ "$rc" -ne 0 ]; then
+            # a checker that crashed or a build that broke has not checked
+            # anything, whatever its log matches
+            echo "FAIL: $name in $(basename "$dir"): make exited with $rc (log: $log)"
+            tail -5 "$log" | sed 's/^/    /'
+            FINDINGS=1
+        elif [ -n "$found" ]; then
             echo "FAIL: $name in $(basename "$dir"):"
             echo "$found" | sed 's/^/    /'
             FINDINGS=1

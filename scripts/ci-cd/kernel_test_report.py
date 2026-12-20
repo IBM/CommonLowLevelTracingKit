@@ -26,7 +26,7 @@ HEADER = re.compile(
     r"(BUG: |WARNING: |UBSAN: |KASAN: |KFENCE: |Kernel panic|Oops|general protection fault|"
     r"unreferenced object|suspected memory leak|soft lockup|hard LOCKUP|detected stall|blocked for more than|"
     r"DEBUG_LOCKS_WARN_ON|detected field-spanning write|scheduling while atomic|"
-    r"CommonLowLevelTracingKit:|CLLTK_[A-Z]+_FAILED)"
+    r"CommonLowLevelTracingKit:|CLLTK_[A-Z]+_FAILED|still in use at unload)"
 )
 END = re.compile(r"---\[ end trace|^CLLTK_STAGE|^\s*$")
 # KCSAN reports contain blank lines and end with a line of '='
@@ -58,10 +58,12 @@ def kind_of(title):
               "circular locking", "inconsistent lock state", "recursive locking",
               "Invalid wait context", "sleeping function called from invalid context",
               "scheduling while atomic", "field-spanning write", "soft lockup",
-              "blocked for more than", "CommonLowLevelTracingKit", "_FAILED"):
+              "blocked for more than", "CommonLowLevelTracingKit", "_FAILED",
+              "still in use at unload"):
         if k in title:
             return {"unreferenced object": "kmemleak", "suspected memory leak": "kmemleak",
                     "CommonLowLevelTracingKit": "clltk error",
+                    "still in use at unload": "tracebuffer left open at unload",
                     "_FAILED": "module load/unload"}.get(k, k)
     return title.split(":")[0]
 
@@ -226,9 +228,15 @@ def main():
             # are the accepted end of this boot - every other report counts
             controlled = [r for r in reports if r[0] == "clltk error" or
                           (r[0] == "Kernel panic" and "CommonLowLevelTracingKit" in r[1])]
+            # an unfinished boot is only accepted when clltk really panicked:
+            # an error message followed by a hang is a finding
+            # (checked on the lines: the panic directly follows clltk's error
+            # message and is part of the same report block)
+            panicked = any("Kernel panic" in line and "CommonLowLevelTracingKit" in line
+                           for line in lines)
             reports = [(k + " (expected: injected fault, not counted)", t, l, b)
                        if (k, t, l, b) in controlled else (k, t, l, b) for k, t, l, b in reports]
-            if controlled and not done:
+            if panicked and not done:
                 done = True
                 boot_state = "stopped by clltk's panic on an injected fault (expected)"
         counted = [r for r in reports if "not counted" not in r[0]]

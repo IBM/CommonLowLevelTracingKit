@@ -17,7 +17,8 @@ Kernel tracing tested and hardened; CI faster.
   parameter `entry_buffer_size`, default 4096); bigger ones are dropped in atomic context.
 - fix(kernel): dynamic tracepoints recorded an empty message, slept and could hang the machine in
   interrupt context. Dynamic tracebuffers stay open until unload; a missing one is created only
-  where sleeping is allowed, otherwise the entry is dropped and counted.
+  where sleeping is allowed (before the entry is built, so also for entries built in a per-CPU
+  buffer), otherwise the entry is dropped and counted.
 - fix(kernel): unloading the module leaked every trace file (open file, mapping, pinned pages).
 - fix(kernel): use-after-free and a NULL dereference on error paths, a stack overflow risk in
   error messages, a preemption warning for big entries, unprotected RCU pointer reads, ANSI
@@ -38,7 +39,9 @@ Kernel tracing tested and hardened; CI faster.
 - ci: kernel jobs on a prebuilt `kernel-test` image with KVM (stock with static analysis, debug)
   replace the module build and runtime jobs; per pull request also KCSAN, KMSAN, the longterm
   kernels 6.12 and 6.6, and coverage with a 70 % gate, on kernels prebuilt into one image each;
-  nightly fault injection, repeats and a soak, PREEMPT_RT, and an s390x guest. Python tests run in parallel (pytest-xdist), the
+  nightly fault injection, repeats and a soak, PREEMPT_RT, a kernel without preemption counter
+  (6.12), and an s390x guest. The kernel static analysis fails when a checker run fails (coccinelle
+  never ran in the CI image: `which` was missing). Python tests run in parallel (pytest-xdist), the
   critical path of the CI run. The local runner is split into `run_all_userspace.sh` and
   `run_all_kernel.sh`; both run on arm64 hosts too. Removed the superseded 5.10 kernel scripts.
 - docs: kernel modules in the README, a warning about a world-writable `tracing_path`, and the

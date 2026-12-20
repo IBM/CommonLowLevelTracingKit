@@ -153,6 +153,8 @@ if $DEEP; then
         CLLTK_KTEST_FAULT_POINTS="${CLLTK_DEEP_FAULT_POINTS:-250}" \
         step_kernel_test.sh full || true
     run_step "Kernel Tests (rt)" step_kernel_test.sh rt || true
+    run_step "Kernel Tests (nopreempt, 6.12.122)" CLLTK_KERNEL_VERSION=6.12.122 \
+        step_kernel_test.sh nopreempt || true
     run_step "Kernel Tests (gcov)" step_kernel_test.sh gcov || true
     # KMSAN exists for x86_64 only: cross-built and emulated on other hosts
     run_step "Kernel Tests (kmsan, x86_64)" CLLTK_KTEST_ARCH=x86_64 CLLTK_KTEST_TIMEOUT=1800 \

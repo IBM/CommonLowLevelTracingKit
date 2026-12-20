@@ -88,6 +88,7 @@ RUN dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install \
     zstd \
     python3-pytz \
     coccinelle \
+    which \
     sqlite-devel \
     flex \
     bison \
@@ -99,7 +100,8 @@ RUN dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install \
     llvm \
     && dnf clean all
 
-# Kernel static analysis (scripts/ci-cd/step_kernel_static.sh). The packaged
+# Kernel static analysis (scripts/ci-cd/step_kernel_static.sh; the kernel's
+# coccicheck finds spatch with "which", missing from the minimal image). The packaged
 # sparse and smatch are too old for current kernel headers (kbuild silently
 # skips them), so both are built from pinned commits. smatch first: its
 # "make install" also installs the older sparse bundled with it, which must not
@@ -153,6 +155,9 @@ RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh full
 
 FROM kernel-build as kernel-rt
 RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh rt
+
+FROM kernel-build as kernel-nopreempt
+RUN CLLTK_KERNEL_VERSION=6.12.122 /opt/clltk/scripts/ci-cd/build_test_kernel.sh nopreempt
 
 FROM kernel-build as kernel-s390x
 RUN dnf -y --setopt=install_weak_deps=False install gcc-s390x-linux-gnu qemu-system-s390x-core \
