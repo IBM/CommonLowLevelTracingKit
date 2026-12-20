@@ -45,8 +45,9 @@ We encourage contributors to ensure that existing tests pass before submitting a
 The CI pipeline is designed so that everything running on GitHub Actions can also be run locally:
 
 ```bash
-# Run the full CI pipeline (same as GitHub Actions)
-./scripts/container.sh ./scripts/ci-cd/run_all.sh
+# Run the CI pipeline (same as GitHub Actions)
+./scripts/container.sh ./scripts/ci-cd/run_all_userspace.sh   # user space
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh      # kernel
 ```
 
 ### Running Individual CI Steps

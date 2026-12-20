@@ -26,7 +26,7 @@ CONTAINER_USER=${CONTAINER_USER:-$USER_CURRENT} # override if not set
 CONTAINER_CMD=${CONTAINER_CMD:-podman}
 CONTAINER_TARGET=${CONTAINER_TARGET:=dev}
 
-MD5_SUM=($(md5sum ./scripts/container.Dockerfile))
+MD5_SUM=$(./scripts/container_hash.sh)
 
 if is_podman $CONTAINER_CMD ; then
     # podman
@@ -98,19 +98,22 @@ if [ -n "${SONAR_TOKEN}" ]; then
     container_args+=(--env "SONAR_TOKEN=${SONAR_TOKEN}")
 fi
 
-if [[ ! -z $PERSITENT_ARTIFACTS ]]; then
-    container_args+=(--volume "${PERSITENT_ARTIFACTS}:$container_workdir/build_kernel/persistent/:z")
-else
-    mkdir -p "$catch_dir/build_kernel/persistent"
-fi
-container_args+=(--env "PERSITENT_ARTIFACTS=$container_workdir/build_kernel/persistent/")
-
 mkdir -p "$catch_dir/traces/"
 container_args+=(--env CLLTK_TRACING_PATH=/tmp/traces/)
 container_args+=(--volume "$catch_dir/traces:/tmp/traces/:z")
 
 touch "$catch_dir/../.bash_history"
 container_args+=(--volume "$catch_dir/../.bash_history:/root/.bash_history:z")
+
+# hardware virtualization for the QEMU based kernel tests, if the host has it
+if [ -e /dev/kvm ]; then
+    container_args+=(--device /dev/kvm)
+    # rootless podman drops the supplementary groups, and with them the kvm
+    # group that grants access to /dev/kvm
+    if is_podman $CONTAINER_CMD; then
+        container_args+=(--group-add keep-groups)
+    fi
+fi
 
 container_args+=(--security-opt label=disable)
 container_args+=(--security-opt=seccomp=unconfined)

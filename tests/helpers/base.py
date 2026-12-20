@@ -3,6 +3,8 @@
 
 """Core utilities for test infrastructure."""
 
+import contextlib
+import fcntl
 import functools
 import subprocess
 import pathlib
@@ -51,6 +53,32 @@ def get_build_dir() -> pathlib.Path:
         return pathlib.Path("./build/").resolve()
 
 
+@contextlib.contextmanager
+def build_dir_lock():
+    """Hold an exclusive lock on the shared build directory.
+
+    Test modules configure and build targets in the shared build directory
+    (cmake --preset default, cmake --build ...). Tests may run in parallel
+    processes (pytest-xdist), and two CMake runs in one build directory corrupt
+    each other: the lock makes them take turns. Within one process it is taken
+    once per command, so it never nests.
+    """
+    build_dir = get_build_dir()
+    build_dir.mkdir(parents=True, exist_ok=True)
+    with open(build_dir / ".tests.lock", "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
+def _uses_build_dir(command: Union[str, List[str]]) -> bool:
+    """True for CMake commands, which configure or build the shared build directory."""
+    first = command.split()[0] if isinstance(command, str) else command[0]
+    return os.path.basename(str(first)) == "cmake"
+
+
 def run_command(
     command: Union[str, List[str]],
     cwd: Optional[pathlib.Path] = None,
@@ -79,14 +107,15 @@ def run_command(
         command = command.replace("(", "\\(")
         command = command.replace(")", "\\)")
 
-    out = subprocess.run(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=cwd,
-        env=env,
-        shell=use_shell,
-    )
+    with build_dir_lock() if _uses_build_dir(command) else contextlib.nullcontext():
+        out = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd,
+            env=env,
+            shell=use_shell,
+        )
 
     stdout = out.stdout.decode() if out.stdout else ""
     stderr = out.stderr.decode() if out.stderr else ""

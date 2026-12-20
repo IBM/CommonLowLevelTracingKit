@@ -89,6 +89,83 @@ Open the file in https://ui.perfetto.dev to see tracepoints as instant events
 and spans as async begin/end pairs on a timeline - including spans that were
 still open when the process ended.
 
+## Kernel modules
+
+Kernel modules use the same header and the same macros as user space. The
+tracing itself runs in a separate module, `clltk_kernel_tracing.ko`, which
+your module links against.
+
+1. Build the clltk module against your kernel's build tree (from its own
+   directory, not with `make -C`: its Makefile derives paths from `$PWD`):
+   ```bash
+   cd kernel_tracing_library/src
+   make KERNEL_SRC=/lib/modules/$(uname -r)/build modules
+   ```
+2. Build your module with `CommonLowLevelTracingKit/tracing/tracing.h` on its
+   include path, and with the clltk module's symbols:
+   ```bash
+   make -C /lib/modules/$(uname -r)/build M=$PWD \
+       KBUILD_EXTRA_SYMBOLS=<clltk>/kernel_tracing_library/src/Module.symvers modules
+   ```
+   `examples/simple_kernel_module` shows a complete module and its `Kbuild`.
+3. Load the clltk module first, then yours:
+   ```bash
+   insmod clltk_kernel_tracing.ko tracing_path=/var/lib/clltk/
+   insmod your_module.ko
+   ```
+   Tracebuffers and tracepoints of a module are registered when it loads.
+4. Decode the `.clltk_ktrace` files in `tracing_path` like user space traces.
+
+### Module parameters
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `tracing_path` | `/tmp/` | Directory for the trace files. It is resolved once, when the module loads, so it must exist then; otherwise loading fails. See [Security Considerations](#security-considerations) before you use a directory that other users can write to. |
+| `entry_buffer_size` | `4096` | Bytes per CPU and context level for building trace entries that are too big for the stack. In interrupt and other atomic contexts, a bigger entry is dropped. |
+
+### What can be called where
+
+| API | Task context | Softirq, hardirq | NMI |
+|---|---|---|---|
+| `CLLTK_TRACEPOINT`, `CLLTK_TRACEPOINT_DUMP`, `CLLTK_SPAN_BEGIN` / `_END` | yes | yes | yes, dropped if the tracebuffer is busy on that CPU |
+| `CLLTK_DYN_TRACEPOINT` into an existing tracebuffer | yes | yes | yes, dropped if busy |
+| `CLLTK_DYN_TRACEPOINT` into a tracebuffer that does not exist yet | yes, creates it | entry dropped | entry dropped |
+| `clltk_dynamic_tracebuffer_creation`, `clltk_dynamic_tracebuffer_clear` | yes | no | no |
+| `CLLTK_TRACEPOINT_FMT` | not available in the kernel (C++ only) | | |
+
+Dynamic tracebuffers stay open until the clltk module is unloaded; at most 64
+can exist at the same time. If your module traces dynamically from interrupt
+context, create its tracebuffers first, from task context, for example in its
+init function:
+
+```c
+clltk_dynamic_tracebuffer_creation("my_irq_trace", 64 * 1024);
+```
+
+The number of dropped dynamic entries is written to the kernel log when the
+clltk module is unloaded.
+
+### Unrecoverable errors
+
+On an unrecoverable error (for example, out of memory while creating a
+tracebuffer) clltk calls `panic()` by default. A module can replace that with
+its own handler:
+
+```c
+static void my_handler(const char *message)
+{
+	/* save state, then stop - the handler must not return */
+	panic("%s", message);
+}
+
+clltk_set_unrecoverable_error_handler(my_handler); /* in module init */
+clltk_set_unrecoverable_error_handler(NULL);       /* before your module unloads */
+```
+
+If the handler returns, clltk panics anyway. User space programs instead
+override the weak `clltk_unrecoverbale_error_callback`; kernel modules cannot,
+because a weak symbol is not overridden across modules.
+
 ## CLI Tool Commands
 
 The `clltk` command-line tool provides several commands for working with tracebuffers:
@@ -116,6 +193,13 @@ The `clltk` command-line tool provides several commands for working with tracebu
 **Tampering with Trace Files**: Any modification or tampering with the trace files can cause the library to **crash or potentially freeze** the system. Ensure the integrity of these files is maintained to avoid instability.
 
 **Security and Access Rights**: If the access rights to the trace files are not properly configured, an attacker could exploit this vulnerability for a **denial-of-service (DoS) attack**. It is essential to set up correct permissions to prevent unauthorized access.
+
+**Kernel Trace Directory**: The kernel module writes its trace files to `tracing_path`, `/tmp/` by default. In a directory that other users can write to, any local user can create a trace file before the module does; the module then uses that file, and a corrupted one can **crash the whole machine**. On multi-user systems, load the module with a directory only root can write to:
+
+```bash
+mkdir -p /var/lib/clltk && chmod 0755 /var/lib/clltk
+insmod clltk_kernel_tracing.ko tracing_path=/var/lib/clltk/
+```
 
 **Unencrypted Data**: The user is solely responsible for determining which information is traced and stored in these files. Please note that this information is **stored unencrypted**, so ensure that sensitive data is not included in the trace logs unless proper precautions are in place.
 
@@ -196,11 +280,12 @@ For C++ googletests are used covering internal functions and API functions. For 
 
 ### Run CI Locally
 
-The CI pipeline is designed so that everything running on GitHub Actions can also be run locally. Each CI step is an independent script:
+The CI pipeline is designed so that everything running on GitHub Actions can also be run locally. Each CI step is an independent script. The user space and the kernel part each have their own runner:
 
 ```bash
-# Run the full CI pipeline (same as GitHub Actions)
-./scripts/container.sh ./scripts/ci-cd/run_all.sh
+# Run the CI pipeline (same as GitHub Actions)
+./scripts/container.sh ./scripts/ci-cd/run_all_userspace.sh   # user space
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh      # kernel (--skip-debug for a quick run)
 
 # Or run individual steps:
 ./scripts/container.sh ./scripts/ci-cd/step_format.sh       # Format check
@@ -210,10 +295,44 @@ The CI pipeline is designed so that everything running on GitHub Actions can als
 ./scripts/container.sh ./scripts/ci-cd/step_sanitizers.sh asan   # AddressSanitizer + LeakSanitizer
 ./scripts/container.sh ./scripts/ci-cd/step_sanitizers.sh ubsan  # UndefinedBehaviorSanitizer
 ./scripts/container.sh ./scripts/ci-cd/step_sanitizers.sh tsan   # ThreadSanitizer
-./scripts/container.sh ./scripts/ci-cd/step_build_kernel_module.sh  # Kernel module build + link check
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock    # Kernel tests (KUnit + e2e) in QEMU
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug    # same on kernel-debug: KASAN, lockdep, kmemleak, ...
+./scripts/container.sh ./scripts/ci-cd/step_kernel_static.sh        # Kernel static analysis: W=1, sparse, smatch, coccinelle
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan    # Kernel data races (KCSAN, self-built kernel)
 ./scripts/container.sh ./scripts/ci-cd/step_static_analysis.sh --all  # Static analysis
 ./scripts/container.sh ./scripts/ci-cd/step_package.sh      # RPM packaging
 ```
+
+The container runs on x86_64 and arm64 hosts, including Apple Silicon Macs with
+a Podman machine. The kernel tests boot the Fedora kernel of the host
+architecture in QEMU. Without `/dev/kvm` (for example in a Podman machine on a
+Mac) QEMU emulates the CPU in software: the stock profile then takes minutes,
+the debug profile considerably longer.
+
+#### Deep local checks
+
+Both runners take `--deep` for checks that run locally only, mostly on
+self-built kernels (built once and cached in `build/kernels/`; expect an hour
+or more for the kernel part):
+
+```bash
+./scripts/container.sh ./scripts/ci-cd/run_all_userspace.sh --deep  # + tests repeated in random order
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh --deep     # + all kernel profiles below
+```
+
+| Kernel profile | Checks |
+|---|---|
+| `full` | software KASAN, lockdep, preemption and atomic sleep checks, kmemleak, UBSAN; every suite booted repeatedly, a long load/unload soak, and fault injection: one boot per allocation of a module load, each failing exactly that allocation |
+| `rt` | PREEMPT_RT with lockdep |
+| `gcov` | line coverage of the clltk kernel code (`build/kernel_test/gcov/coverage/html`) |
+| `kcsan` | data races |
+| `kmsan` | uninitialized memory (x86_64, cross-built with clang elsewhere) |
+| `full` on 6.18, 6.12, 6.6 | the longterm kernels (`CLLTK_KERNEL_VERSION`) |
+| `plain` on x86_64, aarch64, s390x | the other architectures under emulation (`CLLTK_KTEST_ARCH`); s390x writes big-endian trace files, decoded on the host |
+
+A single profile: `./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh <profile>`;
+the profiles are the config fragments in `kernel_tracing_library/tests/kernel_configs/`.
+Both runners end with a table of each step's duration.
 
 ### Static Analysis
 

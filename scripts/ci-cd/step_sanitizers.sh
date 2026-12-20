@@ -43,7 +43,15 @@ echo "Building..."
 cmake --build --preset "$PRESET" -- -j"$(nproc)"
 
 echo "Testing under $KIND..."
-if ! ctest --preset "$PRESET" --output-on-failure; then
+CTEST_EXCLUDE=()
+if [[ "$KIND" == "tsan" && "$(uname -m)" == aarch64 ]] && ! grep -qw sve /proc/cpuinfo; then
+    # The TSan runtime executes SVE instructions in condition_variable waits;
+    # on arm64 CPUs without SVE (e.g. Apple Silicon) these tests die with
+    # SIGILL - a runtime limitation, not a finding. x86_64 CI runs them.
+    echo "NOTE: no SVE on this CPU: skipping the 4 timed-wait tests TSan cannot run here"
+    CTEST_EXCLUDE=(-E "PopTimeoutEmptyBuffer|PopTimesOutWhenNotReady|PopWakesOnFinish|SingleProducerSingleConsumer")
+fi
+if ! ctest --preset "$PRESET" --output-on-failure "${CTEST_EXCLUDE[@]}"; then
     echo "FAILED: $KIND sanitizer found issues"
     exit 1
 fi

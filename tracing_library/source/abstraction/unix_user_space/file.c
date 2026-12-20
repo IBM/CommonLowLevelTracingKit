@@ -131,7 +131,7 @@ static file_t *find_file(const char *const name)
 	file_t *file = NULL;
 	SLIST_FOREACH(file, &context.files, files)
 	{
-		if (file && file_matcher(file, name)) {
+		if (file_matcher(file, name)) {
 			return file;
 		}
 	}

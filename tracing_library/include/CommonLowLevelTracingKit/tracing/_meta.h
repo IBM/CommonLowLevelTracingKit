@@ -28,7 +28,9 @@ typedef enum __attribute__((packed)) {
 	_clltk_meta_enty_type_span_end = 4,
 	_clltk_meta_enty_type_fmt = 5,
 } _clltk_meta_enty_type;
+#ifndef __CHECKER__ // sparse/smatch ignore packed on enums; compilers check it
 _CLLTK_STATIC_ASSERT(sizeof(_clltk_meta_enty_type) == 1, "should be of size 1");
+#endif
 
 /* fixed prefix shared by every meta entry created below: magic byte followed
  * by the total entry size. Used to walk pointer-discovered meta entries. */
@@ -60,8 +62,8 @@ _CLLTK_STATIC_ASSERT(sizeof(_clltk_meta_entry_head_t) == 5, "should be of size 5
 						   /*.line = */ __LINE__,                                                \
 						   /*.argument_count = */ _CLLTK_NARGS(__VA_ARGS__),                     \
 						   /*.argument_type_array = */ {_CLLTK_ARG_TYPES_TO_TYPES(__VA_ARGS__)}, \
-						   /*.file = */ {__FILE__},                                              \
-						   /*.str = */ {_STR_}}
+						   /*.file = */ __FILE__,                                                \
+						   /*.str = */ _STR_}
 
 #define _CLLTK_CREATE_META_ENTRY_DUMP(_VAR_, _ATTRIBUTE_, _MSG_)               \
                                                                                \
@@ -81,8 +83,8 @@ _CLLTK_STATIC_ASSERT(sizeof(_clltk_meta_entry_head_t) == 5, "should be of size 5
 						   /*.line = */ __LINE__,                              \
 						   /*.argument_count = */ 1,                           \
 						   /*.argument_type_array = */ {_clltk_argument_dump}, \
-						   /*.file = */ {__FILE__},                            \
-						   /*.str = */ {_MSG_}}
+						   /*.file = */ __FILE__,                              \
+						   /*.str = */ _MSG_}
 
 #ifdef CLLTK_FOR_CPP
 }

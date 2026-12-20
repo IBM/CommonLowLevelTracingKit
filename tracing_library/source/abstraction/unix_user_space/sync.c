@@ -11,7 +11,9 @@
 
 static struct {
 	pthread_mutex_t global_lock;
-} context = {.global_lock = PTHREAD_MUTEX_INITIALIZER};
+	pthread_mutex_t global_atomic_lock;
+} context = {.global_lock = PTHREAD_MUTEX_INITIALIZER,
+			 .global_atomic_lock = PTHREAD_MUTEX_INITIALIZER};
 
 _Static_assert(sizeof(sync_mutex_t) >= sizeof(pthread_mutex_t),
 			   "sizeof(sync_mutex_t) >= sizeof(pthread_mutex_t) must be true");
@@ -23,7 +25,7 @@ syn_lock_object_t sync_global_lock_get()
 	if (failed) {
 		ERROR_AND_EXIT("sync_global_lock_get failed with %s", strerror(errno));
 	}
-	return (syn_lock_object_t){&context.global_lock, true, NULL};
+	return (syn_lock_object_t){&context.global_lock, true, NULL, 0};
 }
 
 void syn_global_lock_release(syn_lock_object_t *const lock)
@@ -114,4 +116,31 @@ void sync_memory_mutex_release(syn_lock_object_t *const lock)
 	}
 	lock->locked = false;
 	lock->error_msg = "";
+}
+
+// user space has no interrupt contexts: the atomic global lock is a second,
+// independent pthread mutex (so taking it never conflicts with a held global lock)
+syn_lock_object_t sync_global_atomic_lock_get(void)
+{
+	const bool failed = (0 != pthread_mutex_lock(&context.global_atomic_lock));
+	if (failed) {
+		ERROR_AND_EXIT("sync_global_atomic_lock_get failed with %s", strerror(errno));
+	}
+	return (syn_lock_object_t){&context.global_atomic_lock, true, NULL, 0};
+}
+
+void sync_global_atomic_lock_release(syn_lock_object_t *const lock)
+{
+	syn_global_lock_release(lock);
+}
+
+// the shared pthread mutex in the file serves both kinds of memory locks
+syn_lock_object_t sync_memory_mutex_get_sleepable(sync_mutex_t *const ptr)
+{
+	return sync_memory_mutex_get(ptr);
+}
+
+void sync_memory_mutex_release_sleepable(syn_lock_object_t *const lock)
+{
+	sync_memory_mutex_release(lock);
 }

@@ -5,6 +5,10 @@ inputs:
   token:
     description: 'GitHub token for registry access'
     required: true
+  target:
+    description: 'Dockerfile stage to load (ci, kernel-test)'
+    required: false
+    default: 'ci'
 
 runs:
   using: 'composite'
@@ -13,12 +17,19 @@ runs:
       id: tag
       shell: bash
       run: |
-        MD5_SUM=$(md5sum ./scripts/container.Dockerfile | cut -d' ' -f1)
+        MD5_SUM=$(./scripts/container_hash.sh)
         echo "md5=$MD5_SUM" >> $GITHUB_OUTPUT
-        echo "local_tag=clltk_ci-ci-$MD5_SUM" >> $GITHUB_OUTPUT
+        TARGET="${{ inputs.target }}"
+        # same local tag scheme as scripts/container.sh (CONTAINER_TARGET)
+        echo "local_tag=clltk_ci-$TARGET-$MD5_SUM" >> $GITHUB_OUTPUT
         # Convert repo to lowercase for ghcr.io
         REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-        echo "registry_image=ghcr.io/${REPO_LOWER}/ci:${MD5_SUM}" >> $GITHUB_OUTPUT
+        # the ci stage keeps its existing tag; other stages are prefixed
+        if [ "$TARGET" = ci ]; then
+          echo "registry_image=ghcr.io/${REPO_LOWER}/ci:${MD5_SUM}" >> $GITHUB_OUTPUT
+        else
+          echo "registry_image=ghcr.io/${REPO_LOWER}/ci:${TARGET}-${MD5_SUM}" >> $GITHUB_OUTPUT
+        fi
 
     - name: Login to GitHub Container Registry
       uses: docker/login-action@v3
@@ -38,7 +49,7 @@ runs:
           docker tag "$IMAGE" "$LOCAL_TAG"
         else
           echo "Building container (not found in registry)"
-          docker build --file ./scripts/container.Dockerfile --target ci --tag "$LOCAL_TAG" .
+          docker build --file ./scripts/container.Dockerfile --target "${{ inputs.target }}" --tag "$LOCAL_TAG" .
           docker tag "$LOCAL_TAG" "$IMAGE"
           # Push may fail for fork PRs (read-only token) - that's okay
           docker push "$IMAGE" || echo "Warning: Could not push to registry (this is expected for fork PRs)"

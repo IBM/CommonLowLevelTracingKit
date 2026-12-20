@@ -1,0 +1,15 @@
+# Copyright (c) 2026, International Business Machines
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+# KUnit test module that uses clltk like any traced kernel module does: only
+# the public header, registration through the module notifier (and on
+# CONFIG_CONSTRUCTORS kernels also the constructor). Build it against the
+# Module.symvers of clltk_kernel_tracing.ko:
+#   make -C <kernel build dir> M=$PWD \
+#        KBUILD_EXTRA_SYMBOLS=<repo>/kernel_tracing_library/src/Module.symvers modules
+ccflags-y := \
+	-std=gnu11 \
+	-Wno-declaration-after-statement \
+	-I$(src)/../../../tracing_library/include/
+
+obj-m := clltk_kunit_test.o

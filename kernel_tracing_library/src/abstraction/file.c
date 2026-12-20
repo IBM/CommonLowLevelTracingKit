@@ -1,19 +1,24 @@
 // Copyright (c) 2024, International Business Machines
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 
+// kernel log messages carry the module name (errors carry "CommonLowLevelTracingKit:")
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
 #include "abstraction/file.h"
 #include "abstraction/error.h"
 #include "abstraction/info.h"
 #include "abstraction/sync.h"
+#include "kernel.h"
 
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/namei.h>
 #include <linux/pagemap.h>
+#include <linux/path.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
-#include <linux/spinlock.h>
 #include <linux/stat.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -22,8 +27,6 @@
 
 #define EXTENSION "clltk_ktrace"
 
-extern char *tracing_path;
-
 struct file_t {
 	struct list_head list;
 	uint64_t used;
@@ -31,6 +34,9 @@ struct file_t {
 	struct {
 		void *ptr;
 		size_t size;
+		/// page cache pages behind the mapping, pinned by find_get_page
+		struct page **pages;
+		size_t page_count;
 	} mmapped;
 	struct {
 		size_t size;
@@ -38,46 +44,55 @@ struct file_t {
 	} name, file_name;
 };
 
-struct save_lock {
-	spinlock_t lock;
-	unsigned long flags;
-};
-
 struct file_context {
-	char *root;
-	struct save_lock slock;
-	unsigned long lock_flags;
+	/// directory for trace files, resolved once at module load
+	struct path root;
+	bool root_valid;
+	/// protects open_files. A mutex: every file function opens, reads or
+	/// writes files and therefore runs in task context only.
+	struct mutex lock;
 	struct file_t open_files;
 };
 
 static struct file_context context = {
-	.root = NULL,
+	.root_valid = false,
+	.lock = __MUTEX_INITIALIZER(context.lock),
 	.open_files =
 		{
+			.list = LIST_HEAD_INIT(context.open_files.list),
 			.used = 0,
 			.file = NULL,
 		},
 };
 
-__attribute__((returns_nonnull)) static struct save_lock *get_files_lock(void)
+int file_root_init(const char *directory)
 {
-	spin_lock_irqsave(&context.slock.lock, context.slock.flags);
-	return &context.slock;
+	const int rc = kern_path(directory, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &context.root);
+	if (rc != 0) {
+		pr_err("tracing_path \"%s\" is not a usable directory (%d)\n", directory, rc);
+		return rc;
+	}
+	context.root_valid = true;
+	return 0;
 }
 
-__attribute__((nonnull)) static void cleanup_file_lock(struct save_lock **slock)
+void file_root_release(void)
 {
-	spin_unlock_irqrestore(&(*slock)->lock, (*slock)->flags);
+	if (context.root_valid) {
+		context.root_valid = false;
+		path_put(&context.root);
+	}
 }
 
-static void init_context(void)
+__attribute__((returns_nonnull)) static struct mutex *get_files_lock(void)
 {
-	if (context.root != NULL)
-		return;
+	mutex_lock(&context.lock);
+	return &context.lock;
+}
 
-	context.root = tracing_path;
-	INIT_LIST_HEAD(&context.open_files.list);
-	spin_lock_init(&context.slock.lock);
+__attribute__((nonnull)) static void cleanup_file_lock(struct mutex **lock)
+{
+	mutex_unlock(*lock);
 }
 
 static struct file_t *find_file(const char *name)
@@ -103,9 +118,6 @@ static void fill_file(struct file_t *file, size_t size)
 	pr_debug("> fill_file file(%s) buffer(%s) \n", file->file_name.str, file->name.str);
 	void *empty = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (empty == NULL) {
-		kfree(file->file_name.str);
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("fail to alloc space for file fill");
 	}
 	while (file->file->f_pos < size) {
@@ -117,7 +129,7 @@ static void fill_file(struct file_t *file, size_t size)
 	loff_t pos = 0;
 	while (kernel_read(file->file, empty, PAGE_SIZE, &pos)) {
 		pagecount++;
-	};
+	}
 	kfree(empty);
 }
 
@@ -138,7 +150,7 @@ static void *mmap_file(struct file_t *file, size_t size)
 	kfree(empty);
 
 	struct address_space *mapping = file->file->f_mapping;
-	struct page **pages = kcalloc(pagecount, sizeof(struct page), GFP_KERNEL);
+	struct page **pages = kcalloc(pagecount, sizeof(*pages), GFP_KERNEL);
 	if (pages == NULL) {
 		ERROR_AND_EXIT("could not allocate memory to hold file mapping pages");
 	}
@@ -162,19 +174,21 @@ static void *mmap_file(struct file_t *file, size_t size)
 	}
 
 	pr_debug("< mapped (%pSR) \n", mmap);
-	kfree(pages);
+	// kept: the pages stay pinned while mapped, file_drop releases them
+	file->mmapped.pages = pages;
+	file->mmapped.page_count = pagecount;
 	return mmap;
 }
 
-static struct file *filep_openat(const char *dir, const char *file_name, int flags, umode_t mode)
+/// Open a file in the trace directory. Works from any task: the name is
+/// resolved relative to the directory resolved at module load, not against
+/// the filesystem root of the calling task.
+static struct file *open_in_root(const char *file_name, int flags, umode_t mode)
 {
-	pr_debug("> filep_openat dir(%s) file(%s) flags(0x%x) mode(0x%x)\n", dir, file_name, flags,
-			 mode);
-	char *real_path = kasprintf(GFP_KERNEL, "%s/%s", dir, file_name);
-	if (real_path == NULL) {
-		return (void *)-ENOMEM;
-	}
-	struct file *f = filp_open(real_path, flags, mode);
+	pr_debug("> open_in_root file(%s) flags(0x%x) mode(0x%x)\n", file_name, flags, mode);
+	if (!context.root_valid)
+		return ERR_PTR(-ENOENT);
+	struct file *f = file_open_root(&context.root, file_name, flags, mode);
 	pr_debug("< open(%pSR) \n", f);
 	return f;
 }
@@ -182,8 +196,7 @@ static struct file *filep_openat(const char *dir, const char *file_name, int fla
 struct file_t *file_try_get(const char *name)
 {
 	pr_debug("> file_try_get name(%s)\n", name);
-	init_context();
-	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
+	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
 
 	// check file already open
 	struct file_t *file = find_file(name);
@@ -201,21 +214,18 @@ struct file_t *file_try_get(const char *name)
 
 	file->name.str = kstrndup(name, PATH_MAX, GFP_KERNEL);
 	if (file->name.str == NULL) {
-		kfree(file);
 		ERROR_AND_EXIT("fail to calloc for buffer name");
 	}
 	file->name.size = strnlen(file->name.str, PATH_MAX);
 
 	file->file_name.str = kasprintf(GFP_KERNEL, "%s.%s", file->name.str, EXTENSION);
 	if (file->file_name.str == NULL) {
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("failed to calloc for file name");
 	}
 	file->file_name.size = strnlen(file->file_name.str, PATH_MAX);
 
 	// open file
-	file->file = filep_openat(context.root, file->file_name.str, O_RDWR | O_SYNC, 0644);
+	file->file = open_in_root(file->file_name.str, O_RDWR | O_SYNC, 0644);
 	if (IS_ERR(file->file)) {
 		pr_debug("< file does not exist %s", file->name.str);
 		kfree(file->name.str);
@@ -230,9 +240,6 @@ struct file_t *file_try_get(const char *name)
 	// mmap file
 	file->mmapped.ptr = mmap_file(file, file->mmapped.size);
 	if (file->mmapped.ptr == NULL) {
-		kfree(file->name.str);
-		kfree(file->file_name.str);
-		kfree(file);
 		ERROR_AND_EXIT("failed to mmap file");
 	}
 
@@ -249,37 +256,29 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 	pr_debug("> file_create_temp name(%s) size(0x%lx)\n", name, file_size);
 	const size_t file_size_aligned = PAGE_ALIGN(file_size);
 	pr_debug(">> file_create_temp name(%s) size(0x%lx)\n", name, file_size_aligned);
-	init_context();
-	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
+	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
 
-	struct file_t *file = kzalloc(sizeof(struct file), GFP_KERNEL);
+	struct file_t *file = kzalloc(sizeof(*file), GFP_KERNEL);
 	if (file == NULL) {
 		ERROR_AND_EXIT("fail to alloc for file handler");
 	}
 
 	file->name.str = kstrndup(name, PATH_MAX, GFP_KERNEL);
 	if (file->name.str == NULL) {
-		kfree(file);
-
 		ERROR_AND_EXIT("fail to calloc for buffer name");
 	}
 	file->name.size = strnlen(file->name.str, PATH_MAX);
 
 	file->file_name.str = kasprintf(GFP_KERNEL, "%s.%s", file->name.str, EXTENSION);
 	if (file->file_name.str == NULL) {
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("failed to calloc for file name");
 	}
 	file->file_name.size = strnlen(file->file_name.str, PATH_MAX);
 
-	file->file =
-		filep_openat(context.root, file->file_name.str, O_RDWR | O_CREAT | O_EXCL | O_SYNC, 0644);
+	file->file = open_in_root(file->file_name.str, O_RDWR | O_CREAT | O_EXCL | O_SYNC, 0644);
 	if (IS_ERR(file->file)) {
-		kfree(file->file_name.str);
-		kfree(file->name.str);
-		kfree(file);
-		ERROR_AND_EXIT("failed to open file(%lx)", PTR_ERR(file->file));
+		const long err = PTR_ERR(file->file);
+		ERROR_AND_EXIT("failed to open file(%ld)", err);
 	}
 
 	fill_file(file, file_size_aligned);
@@ -287,9 +286,6 @@ struct file_t *file_create_temp(const char *name, const size_t file_size)
 
 	file->mmapped.ptr = mmap_file(file, file_size_aligned);
 	if (IS_ERR(file->mmapped.ptr)) {
-		kfree(file->file_name.str);
-		kfree(file->name.str);
-		kfree(file);
 		ERROR_AND_EXIT("fail to mmap file");
 	}
 	file->mmapped.size = file_size_aligned;
@@ -343,9 +339,47 @@ size_t file_mmap_size(const struct file_t *fh)
 	return fh->mmapped.size;
 }
 
+/// Unmap, unpin, close and free a file that is no longer in the list.
+static void file_release(struct file_t *file)
+{
+	if (file->mmapped.ptr != NULL)
+		vm_unmap_ram(file->mmapped.ptr, file->mmapped.page_count);
+	for (size_t i = 0; i < file->mmapped.page_count; i++) {
+		if (file->mmapped.pages[i] != NULL)
+			put_page(file->mmapped.pages[i]);
+	}
+	kfree(file->mmapped.pages);
+	if (!IS_ERR_OR_NULL(file->file))
+		filp_close(file->file, NULL);
+	kfree(file->file_name.str);
+	kfree(file->name.str);
+	kfree(file);
+}
+
+/// Same contract as in user space: every file_try_get or file_create_temp
+/// counts as one use; the last file_drop closes the file. Tracebuffers drop
+/// their file when their last user detaches (module unload).
 void file_drop(struct file_t **const fh)
 {
-	struct save_lock *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
-	// currently we never drop files
-	// this will very likely never be implemented for kernel
+	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
+	struct file_t *const file = *fh;
+	if (file == NULL)
+		return;
+	*fh = NULL;
+	if (--file->used > 0)
+		return;
+	list_del(&file->list);
+	file_release(file);
+}
+
+void file_release_all(void)
+{
+	struct mutex *lock SYNC_CLEANUP(cleanup_file_lock) = get_files_lock();
+	struct file_t *entry, *tmp;
+	list_for_each_entry_safe(entry, tmp, &context.open_files.list, list)
+	{
+		pr_warn("trace file %s still in use at unload, closing it\n", entry->file_name.str);
+		list_del(&entry->list);
+		file_release(entry);
+	}
 }

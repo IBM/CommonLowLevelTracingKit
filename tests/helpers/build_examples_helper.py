@@ -10,7 +10,7 @@ import os
 import pandas as pd
 import tempfile
 
-from .base import get_repo_root
+from .base import build_dir_lock, get_repo_root
 
 
 class ExamplesTestCase(unittest.TestCase):
@@ -38,7 +38,9 @@ class ExamplesTestCase(unittest.TestCase):
             "--target",
             f"{self.target}",
         ]
-        r = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # builds in the shared build directory: take turns with parallel tests
+        with build_dir_lock():
+            r = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert r.returncode == 0, r.stderr
         pass
 

@@ -55,7 +55,11 @@ for example in "${EXAMPLES[@]}"; do
         continue
     fi
     
+    # --max-guard-pages: glibc protects thread stacks with madvise guard pages
+    # on kernels that have them (6.13+); valgrind tracks only 500 by default
+    # and aborts in programs that start many threads.
     if ! valgrind --tool=memcheck \
+                  --max-guard-pages=4096 \
                   --leak-check=full \
                   --show-leak-kinds=all \
                   --track-origins=yes \

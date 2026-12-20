@@ -1,6 +1,52 @@
-1.7.8
+1.7.9
 
 # Change log
+## 1.7.9
+Kernel tracing tested and hardened; CI faster.
+
+- fix(kernel): tracepoints of a traced module were never registered on big-endian machines
+  (s390x) and on kernels built with clang: symbol names were compared as one little-endian
+  integer, and clang's names for function-local statics were unknown.
+- fix(kernel): creating a tracebuffer from a kernel thread, workqueue or interrupt failed and
+  panicked the machine: `tracing_path` is resolved once at module load now (a missing directory
+  fails `insmod`), and trace files are opened relative to it.
+- fix(kernel): locks by kind. Setup paths (file I/O, allocation) take mutexes; tracepoints take
+  raw spinlocks with interrupts disabled, only a try-lock in NMI. No lock state lives in the
+  trace file any more (it was user-writable, and too small for lockdep kernels, which could not
+  build the module). Tracepoints no longer allocate: big entries use per-CPU buffers (module
+  parameter `entry_buffer_size`, default 4096); bigger ones are dropped in atomic context.
+- fix(kernel): dynamic tracepoints recorded an empty message, slept and could hang the machine in
+  interrupt context. Dynamic tracebuffers stay open until unload; a missing one is created only
+  where sleeping is allowed (before the entry is built, so also for entries built in a per-CPU
+  buffer), otherwise the entry is dropped and counted.
+- fix(kernel): unloading the module leaked every trace file (open file, mapping, pinned pages).
+- fix(kernel): use-after-free and a NULL dereference on error paths, a stack overflow risk in
+  error messages, a preemption warning for big entries, unprotected RCU pointer reads, ANSI
+  codes in kernel logs, and `char buff[0]` in c-vector (UBSAN, FORTIFY).
+- fix: vector matchers were called through a different function type (undefined behavior; clang
+  CFI kernels trap on it).
+- fix: skip adding an empty metadata section to the stack (PR #50, Michael Andres).
+- feat(kernel): `clltk_set_unrecoverable_error_handler()` replaces the default panic;
+  `clltk_dynamic_tracebuffer_creation` and `_clear` are exported to kernel modules.
+- test(kernel): KUnit suites (internal and through the public API) in every context, booted in
+  QEMU on the Fedora stock and debug kernels (KASAN, lockdep, kmemleak, ...), plus end-to-end
+  decoding of kernel traces (`step_kernel_test.sh`); static analysis with W=1, sparse, smatch and
+  coccinelle (`step_kernel_static.sh`); KCSAN nightly. Locally (`run_all_kernel.sh --deep`):
+  self-built kernels with all checkers, PREEMPT_RT, coverage, KMSAN, fault injection per
+  allocation, the longterm kernels 6.18/6.12/6.6, and x86_64/aarch64/s390x guests.
+- test: `SnapshotTest` no longer depends on test order; unit tests for the new abstraction
+  functions; the local runners repeat tests in random order and run the sanitizers.
+- ci: kernel jobs on a prebuilt `kernel-test` image with KVM (stock with static analysis, debug)
+  replace the module build and runtime jobs; per pull request also KCSAN, KMSAN, the longterm
+  kernels 6.12 and 6.6, and coverage with a 70 % gate, on kernels prebuilt into one image each;
+  nightly fault injection, repeats and a soak, PREEMPT_RT, a kernel without preemption counter
+  (6.12), and an s390x guest. The kernel static analysis fails when a checker run fails (coccinelle
+  never ran in the CI image: `which` was missing), and coccinelle also checks the shared core and
+  the internal tests, which coccicheck does not reach through the module directories. Python tests run in parallel (pytest-xdist), the
+  critical path of the CI run. The local runner is split into `run_all_userspace.sh` and
+  `run_all_kernel.sh`; both run on arm64 hosts too. Removed the superseded 5.10 kernel scripts.
+- docs: kernel modules in the README, a warning about a world-writable `tracing_path`, and the
+  lock kinds and kernel module in the technical documentation.
 ## 1.7.8
 - test: deterministic golden trace fixtures and a CI format gate. A single C++
   writer produces a byte-deterministic fixture (frozen timestamp/pid/tid via

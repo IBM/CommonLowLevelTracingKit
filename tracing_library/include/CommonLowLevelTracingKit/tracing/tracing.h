@@ -127,7 +127,21 @@ void clltk_dynamic_tracebuffer_clear(const char *buffer_name)
 
 void clltk_set_tracing_path(const char *path) __attribute__((used, visibility("default")));
 
+#if defined(__KERNEL__)
+/// Called with the error message when clltk hits an unrecoverable error.
+/// It must not return. If it does, or if none is set, clltk panics.
+typedef void (*clltk_unrecoverable_error_handler_t)(const char *message);
+
+/// Kernel only: replace the default handler for unrecoverable errors (panic).
+///
+/// In user space a program overrides the weak clltk_unrecoverbale_error_callback;
+/// kernel modules are linked separately, so a weak symbol cannot be overridden
+/// there. Pass NULL to restore the default, and do so before the module that
+/// contains the handler is unloaded.
+void clltk_set_unrecoverable_error_handler(clltk_unrecoverable_error_handler_t handler);
+#else
 void clltk_unrecoverbale_error_callback(const char *const) __attribute__((weak, noreturn));
+#endif
 
 #ifdef CLLTK_FOR_CPP
 }

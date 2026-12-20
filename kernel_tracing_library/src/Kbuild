@@ -39,4 +39,13 @@ clltk_kernel_tracing-y +=  $(addprefix ../../tracing_library/source/, \
 							)
 
 # kernel module entry code
-clltk_kernel_tracing-y +=  module.o initialization.o
+clltk_kernel_tracing-y +=  module.o initialization.o dynamic.o
+
+# KUnit suites for the kernel-only code, built into the module on request:
+#   make CLLTK_KUNIT=1 modules
+# Release builds do not contain them.
+ifdef CLLTK_KUNIT
+clltk_kernel_tracing-y += ../tests/internal/internal_test.o
+# kunit_irq_compat.h, shared with the KUnit test module
+ccflags-y += -I$(src)/../tests/kunit
+endif

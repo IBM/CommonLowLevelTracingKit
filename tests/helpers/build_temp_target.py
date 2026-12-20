@@ -29,7 +29,14 @@ decoder_file = helper_dir_path.joinpath(
     "./../../decoder_tool/python/clltk_decoder.py"
 ).resolve()
 assert decoder_file.is_file(), "decoder not found"
-BUILD_DIR = os.path.realpath(os.environ.get("BUILD_DIR", "./build/") + "/temp_target/")
+# One build directory per test worker: every test writes its program to the
+# same source file and builds the same target, so tests running in parallel
+# (pytest-xdist sets PYTEST_XDIST_WORKER) must not share it.
+BUILD_DIR = os.path.realpath(
+    os.environ.get("BUILD_DIR", "./build/")
+    + "/temp_target/"
+    + os.environ.get("PYTEST_XDIST_WORKER", "main")
+)
 
 
 def _run(*args, env=os.environ):

@@ -34,7 +34,7 @@ jobs:
       - name: Calculate container tag
         id: tag
         run: |
-          MD5_SUM=$(md5sum ./scripts/container.Dockerfile | cut -d' ' -f1)
+          MD5_SUM=$(./scripts/container_hash.sh)
           echo "local_tag=clltk_ci-ci-$MD5_SUM" >> $GITHUB_OUTPUT
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "registry_image=ghcr.io/${REPO_LOWER}/ci:${MD5_SUM}" >> $GITHUB_OUTPUT
@@ -51,6 +51,54 @@ jobs:
 
       - name: Validate refreshed container (test)
         run: ./scripts/container.sh ./scripts/ci-cd/step_test.sh
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push refreshed container
+        run: |
+          docker tag "${{ steps.tag.outputs.local_tag }}" "${{ steps.tag.outputs.registry_image }}"
+          docker push "${{ steps.tag.outputs.registry_image }}"
+
+  # The kernel-test image bakes in the Fedora kernels; refresh it weekly as well
+  # so the kernel tests follow the current distro kernel.
+  refresh-kernel-test:
+    runs-on: ubuntu-latest
+    env:
+      CONTAINER_TARGET: kernel-test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Calculate container tag
+        id: tag
+        run: |
+          MD5_SUM=$(./scripts/container_hash.sh)
+          echo "local_tag=clltk_ci-kernel-test-$MD5_SUM" >> $GITHUB_OUTPUT
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "registry_image=ghcr.io/${REPO_LOWER}/ci:kernel-test-${MD5_SUM}" >> $GITHUB_OUTPUT
+
+      - name: Build container without cache
+        run: |
+          docker build --no-cache \
+            --file ./scripts/container.Dockerfile \
+            --target kernel-test \
+            --tag "${{ steps.tag.outputs.local_tag }}" .
+
+      - name: Enable KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+
+      - name: Validate refreshed container (kernel tests, stock)
+        run: ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3

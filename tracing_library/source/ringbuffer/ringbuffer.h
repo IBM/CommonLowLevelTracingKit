@@ -35,7 +35,7 @@ struct __attribute__((packed, aligned(8))) ringbuffer_head_t {
 	uint8_t body[];
 };
 
-static const uint8_t ringbuffer_entry_magic = '~';
+static const uint8_t ringbuffer_entry_magic __attribute__((unused)) = '~';
 
 typedef uint16_t ringbuffer_entry_body_size_t;
 typedef struct __attribute__((packed)) {

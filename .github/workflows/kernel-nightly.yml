@@ -1,0 +1,96 @@
+name: Kernel Nightly
+run-name: Kernel nightly checks
+
+# Kernel checks too long for every pull request, on self-built kernels
+# prebuilt into one container image each (scripts/container.Dockerfile,
+# kernel-<name>). Pull requests run kcsan, kmsan, the longterm kernels and
+# coverage (ci.yml, kernel-selfbuilt); this adds:
+#   full: every checker in one kernel; each KUnit suite booted 3 times, 200
+#         load/unload cycles, and fault injection boots that fail every
+#         allocation of a module load from the end of the kernel's module
+#         loader to past clltk's registration, one per boot
+#   rt:   PREEMPT_RT with lockdep
+#   nopreempt: no preemption counter (6.12), as throughput distribution
+#         kernels: sleeping where preemption is held off goes unreported there
+#   s390x: big-endian guest, emulated; its trace files are decoded on x86
+# See scripts/ci-cd/step_kernel_test.sh and run_all_kernel.sh --deep.
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # daily 02:17 UTC
+  workflow_dispatch:
+
+env:
+  CI: true
+  CONTAINER_CMD: docker
+  CONTAINER_NON_INTERACTIVE: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  kernel:
+    name: kernel (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: full
+            image: kernel-full
+            profile: full
+            env: CLLTK_KTEST_REPEAT=3 CLLTK_KTEST_CYCLES=200 CLLTK_KTEST_FAULT_FIRST=150 CLLTK_KTEST_FAULT_POINTS=250 CLLTK_KTEST_TIMEOUT=1800
+          - name: rt
+            image: kernel-rt
+            profile: rt
+            env: CLLTK_KTEST_TIMEOUT=900
+          - name: nopreempt
+            image: kernel-nopreempt
+            profile: nopreempt
+            env: CLLTK_KERNEL_VERSION=6.12.122
+          - name: s390x
+            image: kernel-s390x
+            profile: plain
+            env: CLLTK_KTEST_ARCH=s390x CLLTK_KTEST_TIMEOUT=1800
+    env:
+      CONTAINER_TARGET: ${{ matrix.image }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # hosted Linux runners have /dev/kvm, but only root may open it
+      - name: Enable KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+
+      - name: Load ${{ matrix.image }} container
+        uses: ./.github/actions/load-container
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          target: ${{ matrix.image }}
+
+      - name: Kernel tests (${{ matrix.name }})
+        run: ./scripts/container.sh env ${{ matrix.env }} ./scripts/ci-cd/step_kernel_test.sh ${{ matrix.profile }}
+
+      - name: Publish report
+        if: always()
+        run: |
+          SUMMARY=$(find build/in_container -path "*kernel_test/${{ matrix.profile }}*/summary.md" | head -1)
+          [ -n "$SUMMARY" ] && { echo "## Kernel tests (${{ matrix.name }})"; cat "$SUMMARY"; } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-nightly-${{ matrix.name }}
+          path: |
+            build/in_container/**/kernel_test/${{ matrix.profile }}*/**/console.log
+            build/in_container/**/kernel_test/${{ matrix.profile }}*/*.md
+            build/in_container/**/kernel_test/${{ matrix.profile }}*/*.log
+          if-no-files-found: ignore

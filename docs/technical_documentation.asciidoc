@@ -93,6 +93,76 @@ Clears a tracebuffer at runtime by name. This function provides a public interfa
 clltk_dynamic_tracebuffer_clear("my_buffer");
 ----
 
+=== Platform abstraction: lock kinds and entry buffers
+
+The shared core reaches the platform only through the abstraction layer
+(`tracing_library/source/abstraction/include/abstraction/`). Every lock has one
+of two kinds, and the kind is part of the interface (`sync.h`):
+
+[cols="1,2,2,2"]
+|===
+| kind | used for | user space | kernel
+| sleepable (`SYNC_GLOBAL_LOCK`, `SYNC_MEMORY_LOCK_SLEEPABLE`)
+| tracebuffer registry, init and deinit, stack updates: may allocate and do file I/O
+| pthread mutex
+| `struct mutex`; task context only
+| atomic (`SYNC_MEMORY_LOCK`, `SYNC_GLOBAL_ATOMIC_LOCK`)
+| ringbuffer updates and one-time initialization reached from tracepoints
+| pthread mutex
+| `raw_spinlock_t` with interrupts disabled; any context, only a try-lock in NMI
+|===
+
+Code reachable from a tracepoint takes only atomic locks and never allocates.
+Trace entries too big for the stack are built in a buffer from
+`memory_entry_buffer_get()`: in user space a heap buffer, in the kernel one of
+the preallocated per-CPU buffers (one per context level: task, softirq,
+hardirq, NMI; size `entry_buffer_size`, default 4096). A bigger entry is built
+in a heap buffer in task context and dropped in atomic context.
+
+=== Kernel module
+
+Locks outside the trace file::
+  User space keeps its memory mutexes in the mmapped trace file, because
+  several processes write the same file. In the kernel only the kernel writes
+  trace files, so the lock state lives in kernel memory: the address of the
+  `sync_mutex_t` field in the mapped file selects one of 64 locks of a static
+  table (`hash_ptr`), and the field itself stays zero. Nothing written to the
+  file can corrupt or block a lock, the lock size does not depend on the kernel
+  configuration, and lockdep sees every lock. Two files may share a table
+  entry; that costs parallelism, not correctness, because no path holds two
+  locks of one kind at once.
+
+Trace directory::
+  `tracing_path` is resolved once, in module init, which runs in the loading
+  process. Every trace file is opened relative to it (`file_open_root`):
+  kernel threads, workqueues and interrupts do not see the file system root of
+  user space.
+
+Trace files::
+  A file stays open, mapped and with its page cache pages pinned while a
+  tracebuffer uses it; the last `file_drop` releases it, and module unload
+  closes whatever is left.
+
+Dynamic tracebuffers::
+  User space opens and closes the tracebuffer of a dynamic tracepoint on every
+  call. The kernel keeps dynamic tracebuffers open in a table until unload
+  (at most 64), because a dynamic tracepoint may run in atomic context.
+  Looking a buffer up takes only the atomic global lock; a missing buffer is
+  created only where sleeping is allowed, otherwise the entry is dropped and
+  counted.
+
+Registration of traced modules::
+  A module notifier (and, with `CONFIG_CONSTRUCTORS`, a constructor in the
+  traced module) walks the module's symbol table for tracebuffers
+  (`_clltktb_<name>`) and tracepoints (`_clltktp`). Names are compared as
+  strings and in both compilers' forms: gcc names a function-local static
+  `_clltktp.<n>`, clang `<function>._clltktp.<n>`.
+
+Unrecoverable errors::
+  The default is `panic()`. A weak symbol cannot be overridden across kernel
+  modules, so a module replaces the reaction with
+  `clltk_set_unrecoverable_error_handler()`; the handler must not return.
+
 == Used technicals tricks in Implementation
 === printf-format check
 To ensure valid argument-types for a format-string,

@@ -62,7 +62,7 @@ orders and byte-compares them against the newest committed golden, masking the
 library-version field and the header crc that depends on it (`generator/normalize.py`,
 see the mask offsets there). Identical → the existing corpus already covers this format. Different →
 the trace format changed and a new fixture must be committed. It runs in CI (the
-`golden` job) and locally via `run_all.sh` (skip with `--skip-golden`).
+`golden` job) and locally via `run_all_userspace.sh` (skip with `--skip-golden`).
 
 ## Regenerating / adding fixtures
 

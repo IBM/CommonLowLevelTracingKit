@@ -25,13 +25,12 @@
 	"containerEnv": {
 		"CLLTK_TRACING_PATH": "/tmp/traces/",
 		"BUILD_DIR": "/clltk-workspace-base/build/",
-		"PERSITENT_ARTIFACTS": "/clltk-workspace-base/build_kernel/persistent/",
 		"CCACHE_DIR": "/root/.ccache/",
 		"INATALL_DIR": "/clltk-workspace-base/install/",
 		"CLLTK_CI_VERSION_STEP_REQUIRED": "true"
 	},
 	"updateRemoteUserUID": true,
-	"postCreateCommand": "mkdir -p /tmp/traces /clltk/build_kernel/",
+	"postCreateCommand": "mkdir -p /tmp/traces",
 	"customizations": {
 		"vscode": {
 			"extensions": [

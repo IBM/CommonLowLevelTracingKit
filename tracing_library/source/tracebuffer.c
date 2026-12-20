@@ -49,9 +49,13 @@ __attribute__((always_inline)) static inline size_t round_up(size_t value, size_
 static _clltk_tracebuffer_t **tracebufferes = NULL;
 static _Atomic bool system_closed = false; // if true, tracing system is closed
 
-static bool tracebuffer_handler_matcher(const _clltk_tracebuffer_t *const *const vector_entry,
-										const char *const name)
+// has exactly the type vector_find calls it through (vector_match_function_t):
+// calling a function through a pointer of another type is undefined, and
+// kernels with clang CFI trap on it
+static bool tracebuffer_handler_matcher(void *const element, void *context)
 {
+	const _clltk_tracebuffer_t *const *const vector_entry = element;
+	const char *const name = context;
 	return name != NULL && 0 == strcmp((*vector_entry)->name, name);
 }
 
@@ -257,7 +261,7 @@ void _clltk_tracebuffer_register_metaptrs(_clltk_tracebuffer_handler_t *handler,
 
 	if (todo > 0) {
 		_clltk_tracebuffer_t *const buffer = handler->runtime.tracebuffer;
-		SYNC_MEMORY_LOCK(lock, buffer->stack_mutex);
+		SYNC_MEMORY_LOCK_SLEEPABLE(lock, buffer->stack_mutex);
 		if (lock.locked == false) {
 			ERROR_LOG("could not lock stack update. ERROR was: %s", lock.error_msg);
 		} else {
@@ -368,7 +372,7 @@ _clltk_file_offset_t _clltk_tracebuffer_add_to_stack(_clltk_tracebuffer_handler_
 		return _clltk_file_offset_invalid;
 	}
 
-	SYNC_MEMORY_LOCK(lock, buffer->stack_mutex);
+	SYNC_MEMORY_LOCK_SLEEPABLE(lock, buffer->stack_mutex);
 	if (lock.locked == false) {
 		ERROR_LOG("could not lock stack update. ERROR was: %s", lock.error_msg);
 		return _clltk_file_offset_invalid;
@@ -385,10 +389,27 @@ void add_to_ringbuffer(_clltk_tracebuffer_handler_t *handler, const void *const 
 	}
 
 	SYNC_MEMORY_LOCK(lock, buffer->ringbuffer_mutex);
-	if (lock.locked == false)
-		ERROR_LOG("could not lock ringbuffer update. ERROR was: %s", lock.error_msg);
-	else if (0 == ringbuffer_in(buffer->ringbuffer, entry, size))
+	if (lock.locked == false) {
+		// error_msg NULL: not taken on purpose (busy in NMI context), drop silently
+		if (lock.error_msg != NULL)
+			ERROR_LOG("could not lock ringbuffer update. ERROR was: %s", lock.error_msg);
+	} else if (0 == ringbuffer_in(buffer->ringbuffer, entry, size))
 		ERROR_LOG("ringbuffer in failed for add_to_ringbuffer");
+}
+
+#if !defined(__KERNEL__)
+void dynamic_tracebuffer_prepare(const char *name)
+{
+	(void)name; // dynamic_add_to_ringbuffer opens the tracebuffer itself
+}
+
+void dynamic_add_to_ringbuffer(const char *name, const void *entry, size_t size)
+{
+	_clltk_tracebuffer_handler_t handler = {{name, (size_t)10 * 1024}, {NULL, NULL}, {NULL, 0}};
+	if (_clltk_tracebuffer_init(&handler)) {
+		add_to_ringbuffer(&handler, entry, size);
+		_clltk_tracebuffer_deinit(&handler);
+	}
 }
 
 void clltk_dynamic_tracebuffer_creation(const char *buffer_name, size_t size)
@@ -399,6 +420,7 @@ void clltk_dynamic_tracebuffer_creation(const char *buffer_name, size_t size)
 	}
 	_clltk_tracebuffer_deinit(&buffer);
 }
+#endif
 
 void clltk_dynamic_tracebuffer_clear(const char *buffer_name)
 {
@@ -445,3 +467,6 @@ void clltk_dynamic_tracebuffer_clear(const char *buffer_name)
 		}
 	}
 }
+#ifdef __KERNEL__
+EXPORT_SYMBOL(clltk_dynamic_tracebuffer_clear);
+#endif

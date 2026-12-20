@@ -14,9 +14,12 @@ ctest --test-dir build/ --output-on-failure
 
 # Run Python integration tests
 python3 -m unittest discover -v -s ./tests -p 'test_*.py'
+# ... or in parallel (as step_test.sh does when pytest-xdist is installed)
+python3 -m pytest -n auto -o pythonpath=tests --ignore=tests/packaging tests/
 
 # Full CI pipeline in container (same as GitHub Actions)
-./scripts/container.sh ./scripts/ci-cd/run_all.sh
+./scripts/container.sh ./scripts/ci-cd/run_all_userspace.sh   # user space
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh      # kernel
 
 # Individual CI steps in container
 ./scripts/container.sh ./scripts/ci-cd/step_format.sh           # clang-format check
@@ -24,6 +27,11 @@ python3 -m unittest discover -v -s ./tests -p 'test_*.py'
 ./scripts/container.sh ./scripts/ci-cd/step_test.sh             # all tests
 ./scripts/container.sh ./scripts/ci-cd/step_memcheck.sh         # Valgrind
 ./scripts/container.sh ./scripts/ci-cd/step_static_analysis.sh  # clang-tidy + cppcheck
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock  # kernel KUnit + e2e in QEMU
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug  # same on kernel-debug (KASAN, lockdep, ...)
+./scripts/container.sh ./scripts/ci-cd/step_kernel_static.sh      # W=1, sparse, smatch, coccinelle on the modules
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan  # data races (also in CI per PR)
+./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh --deep    # local only: every kernel profile, LTS, other archs
 
 # Auto-format all code
 ./scripts/container.sh ./scripts/development_helper/format_everything.sh
@@ -97,7 +105,12 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
 ### Error Handling
 - C library: `ERROR_AND_EXIT()` is always fatal (calls `_exit()`, not `exit()`, to avoid deadlock). `ERROR_LOG()` is non-fatal.
 - Memory allocation and mutex lock failures are always fatal.
-- The unrecoverable error callback is a weak symbol that consumers can override.
+- The unrecoverable error callback is a weak symbol that consumers can override (user space).
+  In the kernel a weak symbol cannot be overridden across modules: `ERROR_AND_EXIT()` panics by
+  default, and modules replace that with `clltk_set_unrecoverable_error_handler()` (reset to NULL
+  before unloading).
+- Kernel: an error a KUnit test provokes on purpose carries `[expected in test]` in its message;
+  only then does `kernel_test_report.py` not count it as a finding.
 - Error messages contain ANSI color escape codes.
 
 ### Files and Paths
@@ -108,6 +121,12 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
 
 ### Platform Abstraction
 - Six interface files in `tracing_library/source/abstraction/include/abstraction/` (file, sync, memory, error, info, optimization).
+- Lock kinds are part of the contract (see `sync.h`): sleepable (`SYNC_GLOBAL_LOCK`,
+  `SYNC_MEMORY_LOCK_SLEEPABLE`; task context only, kernel mutex) and atomic (`SYNC_MEMORY_LOCK`,
+  `SYNC_GLOBAL_ATOMIC_LOCK`; any context, never sleep, kernel raw spinlock). Code reachable from a
+  tracepoint may only take atomic locks and must not allocate: use `memory_entry_buffer_get()`.
+- Kernel: trace files are opened relative to `tracing_path` resolved at module load
+  (`file_root_init`); never resolve paths later, kernel threads do not see the user space root.
 - `sync_mutex_t` MUST be exactly 64 bytes (static assert enforced).
 - Adding a new platform requires a new subdirectory under `abstraction/` and updating `abstraction/CMakeLists.txt`.
 
@@ -115,6 +134,40 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
 
 - C++ tests: Google Test 1.12.1 (fetched via CMake FetchContent). Tests compile with `-O0` and `-DUNITTEST`.
 - Python tests: `unittest.TestCase`. Always set `CLLTK_TRACING_PATH` to temp dirs in `setUp()`.
+  They run in parallel processes in CI (pytest-xdist): never share files between tests. CMake
+  calls through `helpers.run_command` take turns on the shared build directory (`build_dir_lock`);
+  `process()` builds in a directory per test worker.
+  `tests/packaging` never runs in parallel with other tests: building the RPMs reconfigures and
+  rebuilds the shared build directory (`step_package_validate.sh` runs them).
+- Kernel tests: KUnit, run by `scripts/ci-cd/step_kernel_test.sh` in QEMU on Fedora kernels.
+  `kernel_tracing_library/tests/internal/` is built INTO the module with `make CLLTK_KUNIT=1`
+  (reaches internals); `kernel_tracing_library/tests/kunit/` is a separate module using only the
+  public API. KUnit cases run in kernel threads: they do not see the user space filesystem root.
+  Single suite or case: `CLLTK_KTEST_FILTER=clltk_context.ctx_dynamic`. The `debug` profile fails
+  on any report of the kernel's checkers - do not add allow-lists for clltk findings, fix them.
+- Self-built kernel profiles: one config fragment each in
+  `kernel_tracing_library/tests/kernel_configs/` (`base` and `arch-*` are merged into every one);
+  `step_kernel_test.sh <profile>` builds the kernel on first use (`build_test_kernel.sh`, cached in
+  `build/kernels/<arch>/<profile>-<version>`). `CLLTK_KERNEL_VERSION` selects a known longterm
+  kernel, `CLLTK_KTEST_ARCH` another architecture (cross-built, emulated). Kernel options a fragment
+  asks for are verified after `olddefconfig`: a dropped option fails the build instead of testing a
+  kernel without the checker.
+- The KUnit suites must build on 6.6+: `kunit_irq_compat.h` stands in for
+  `<kunit/run-in-irq-context.h>` (6.18+); avoid names that exist in older kernel headers.
+- `kernel_test_report.py` counts a report only if clltk is involved: KCSAN with a racing access in
+  clltk, kmemleak objects with a clltk frame or an unresolved one (unloaded module), lockdep
+  context reports with clltk above the interrupt boundary; reports before clltk was loaded are
+  listed, not counted. In fault injection boots clltk's own panic is the accepted end.
+- Kernel static analysis (`step_kernel_static.sh`) needs sparse and smatch newer than the distro
+  packages; kbuild silently skips too-old checkers, the step fails instead. The kernel-test image
+  builds both from pinned commits. Code meant only for compilers goes under `#ifndef __CHECKER__`.
+- Container images are tagged by `scripts/container_hash.sh` (Dockerfile + every file it COPYs).
+- Kernel CI: per pull request `kernel (stock|debug)` on the Fedora kernels and `kernel-selfbuilt`
+  (kcsan, kmsan, lts-6.12, lts-6.6, coverage with a 70 % line coverage gate) on self-built
+  kernels prebuilt into one image each (`kernel-<name>` stages, `/opt/clltk-kernels/<arch>/<profile>-<version>`);
+  nightly (`kernel-nightly.yml`) full with fault injection, repeats and soak, rt, and s390x. A new
+  self-built kernel for CI is a new `kernel-<name>` stage plus a matrix entry; locally the same
+  kernel is built on first use.
 - Test directory name IS the test executable name (e.g., `api.tests/` produces `api.tests` binary).
 - All `.c`/`.cpp` files in a test directory are globbed automatically.
 - `UNITTEST` define unlocks test-only APIs (e.g., `file_reset()`).

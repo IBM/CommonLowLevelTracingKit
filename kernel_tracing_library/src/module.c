@@ -5,11 +5,18 @@
 #include <linux/notifier.h>
 
 #include "CommonLowLevelTracingKit/tracing/tracing.h"
+#include "abstraction/kernel.h"
 
-// used in file.c
-char *tracing_path = "/tmp/";
+// resolved once at load, see file_root_init()
+static char *tracing_path = "/tmp/";
 module_param(tracing_path, charp, 0000);
 MODULE_PARM_DESC(tracing_path, "path where to write the traces");
+
+static uint entry_buffer_size = 4096;
+module_param(entry_buffer_size, uint, 0444);
+MODULE_PARM_DESC(entry_buffer_size,
+				 "bytes per CPU and context level for building big trace entries (default 4096); "
+				 "bigger entries are dropped in atomic context");
 
 // Registration of a traced module's tracebuffers/tracepoints runs from a C
 // constructor injected into that module (see _kernel_tracing.h). The kernel
@@ -28,12 +35,17 @@ static int clltk_module_notify(struct notifier_block *nb, unsigned long action, 
 {
 	struct module *const mod = data;
 	(void)nb;
+	// mod->kallsyms is RCU protected because the kernel switches it to the
+	// core symbol table once the module is live. Here it is stable: while
+	// COMING the switch has not happened yet, while GOING it is long done,
+	// and both run in the thread that loads or unloads the module.
+	const struct mod_kallsyms *const kallsyms = rcu_dereference_protected(mod->kallsyms, true);
 	switch (action) {
 	case MODULE_STATE_COMING: // linked, before the module runs its own init
-		_clltk_init_tracing_for_this_module(mod->kallsyms);
+		_clltk_init_tracing_for_this_module(kallsyms);
 		break;
 	case MODULE_STATE_GOING: // being removed
-		_clltk_deinit_tracing_for_this_module(mod->kallsyms);
+		_clltk_deinit_tracing_for_this_module(kallsyms);
 		break;
 	default:
 		break;
@@ -47,12 +59,35 @@ static struct notifier_block clltk_module_nb = {
 
 static int __init init_clltk_kf(void)
 {
-	return register_module_notifier(&clltk_module_nb);
+	// module init runs in the loading process: resolve the trace directory
+	// here, against the filesystem root user space sees. Tracebuffers may
+	// later be created from kernel threads, which cannot resolve it.
+	sync_init();
+	if (entry_buffer_size > U16_MAX)
+		entry_buffer_size = U16_MAX; // the biggest possible trace entry
+	int rc = memory_init(entry_buffer_size);
+	if (rc != 0)
+		return rc;
+	rc = file_root_init(tracing_path);
+	if (rc != 0) {
+		memory_release();
+		return rc;
+	}
+	rc = register_module_notifier(&clltk_module_nb);
+	if (rc != 0) {
+		file_root_release();
+		memory_release();
+	}
+	return rc;
 }
 
 static void __exit exit_clltk_kf(void)
 {
 	unregister_module_notifier(&clltk_module_nb);
+	dynamic_release();
+	file_release_all();
+	file_root_release();
+	memory_release();
 }
 
 module_init(init_clltk_kf);

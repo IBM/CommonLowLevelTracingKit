@@ -74,10 +74,13 @@ uint32_t get_argument_sizes(const char *const format, uint32_t sizes_out[],
 	// first_time_check mutates the tracepoint's shared, static type info
 	// (fixups in types[], flex_size). Concurrent first callers of the same
 	// tracepoint must not race on it: serialize the one-time init under the
-	// global lock and publish with a release store, paired with the acquire
-	// load below - so once warmed up the check is a plain lock-free load.
+	// atomic global lock (tracepoints run in any context, including interrupts)
+	// and publish with a release store, paired with the acquire load below - so
+	// once warmed up the check is a plain lock-free load.
 	if (unlikely(__atomic_load_n(&types->already_checked, __ATOMIC_ACQUIRE) == false)) {
-		SYNC_GLOBAL_LOCK(init_lock);
+		SYNC_GLOBAL_ATOMIC_LOCK(init_lock);
+		if (!init_lock.locked)
+			return GET_ARGUMENT_SIZES_FAILED;
 		if (types->already_checked == false) {
 			first_time_check(format, types);
 			__atomic_store_n(&types->already_checked, true, __ATOMIC_RELEASE);
