@@ -77,6 +77,11 @@ MODULE_DIR="$ROOT_PATH/kernel_tracing_library/src"
 SYMVERS="$MODULE_DIR/Module.symvers"
 DIRS=("$MODULE_DIR" "$ROOT_PATH/kernel_tracing_library/tests/kunit"
     "$ROOT_PATH/examples/simple_kernel_module")
+# coccicheck M=<dir> checks the files inside <dir> only, not the objects a
+# module builds from elsewhere: the shared core and the internal tests that
+# the clltk module compiles are checked as directories of their own
+COCCI_DIRS=("${DIRS[@]}" "$ROOT_PATH/kernel_tracing_library/tests/internal"
+    "$ROOT_PATH/tracing_library/source")
 
 # make_module <dir> <target> <extra make args...>: clean, then make target
 make_module() {
@@ -101,7 +106,9 @@ FINDINGS=0
 run_check() {
     local name=$1 target=$2 pattern=$3
     shift 3
-    for dir in "${DIRS[@]}"; do
+    local dirs=("${DIRS[@]}")
+    [ "$name" = coccinelle ] && dirs=("${COCCI_DIRS[@]}")
+    for dir in "${dirs[@]}"; do
         local log
         log="$OUT/$name-$(basename "$dir").log"
         local rc=0
@@ -130,8 +137,12 @@ COMPILER='warn:|error:|warning:'
 run_check w1 modules "$COMPILER" W=1
 run_check sparse modules "$COMPILER" C=2 CHECK="$SPARSE"
 run_check smatch modules "$COMPILER" C=2 CHECK="$SMATCH -p=kernel"
-# coccicheck reports "file.c:line:col: message"
-run_check coccinelle coccicheck '\.[ch]:[0-9]+:[0-9-]+: ' MODE=report J="$(nproc)"
+# coccicheck reports "file.c:line:col: message"; it exits 0 when spatch
+# fails on a file ("EXN: ..."), which leaves that file unchecked
+# (spatch resolves quoted includes relative to the checked directory only:
+# SPFLAGS adds the directory of kunit_irq_compat.h, as the Kbuild files do)
+run_check coccinelle coccicheck '\.[ch]:[0-9]+:[0-9-]+: |^EXN:|An error occurred when attempting to transform' \
+    MODE=report J="$(nproc)" SPFLAGS="-I $ROOT_PATH/kernel_tracing_library/tests/kunit"
 
 # leave a normal build behind
 (cd "$MODULE_DIR" && make -s KERNEL_SRC="$KSRC" modules) >/dev/null 2>&1 || true

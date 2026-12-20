@@ -17,7 +17,7 @@
 #elif __has_include(<kunit/run-in-irq-context.h>)
 #include <kunit/run-in-irq-context.h>
 #else
-#include "../kunit_irq_compat.h" // kernels before 6.18
+#include "kunit_irq_compat.h" // kernels before 6.18 (tests/kunit)
 #endif
 #include <kunit/test.h>
 #include <linux/completion.h>

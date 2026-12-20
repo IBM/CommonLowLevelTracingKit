@@ -46,4 +46,6 @@ clltk_kernel_tracing-y +=  module.o initialization.o dynamic.o
 # Release builds do not contain them.
 ifdef CLLTK_KUNIT
 clltk_kernel_tracing-y += ../tests/internal/internal_test.o
+# kunit_irq_compat.h, shared with the KUnit test module
+ccflags-y += -I$(src)/../tests/kunit
 endif

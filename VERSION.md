@@ -41,7 +41,8 @@ Kernel tracing tested and hardened; CI faster.
   kernels 6.12 and 6.6, and coverage with a 70 % gate, on kernels prebuilt into one image each;
   nightly fault injection, repeats and a soak, PREEMPT_RT, a kernel without preemption counter
   (6.12), and an s390x guest. The kernel static analysis fails when a checker run fails (coccinelle
-  never ran in the CI image: `which` was missing). Python tests run in parallel (pytest-xdist), the
+  never ran in the CI image: `which` was missing), and coccinelle also checks the shared core and
+  the internal tests, which coccicheck does not reach through the module directories. Python tests run in parallel (pytest-xdist), the
   critical path of the CI run. The local runner is split into `run_all_userspace.sh` and
   `run_all_kernel.sh`; both run on arm64 hosts too. Removed the superseded 5.10 kernel scripts.
 - docs: kernel modules in the README, a warning about a world-writable `tracing_path`, and the
