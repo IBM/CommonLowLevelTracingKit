@@ -97,20 +97,25 @@ static _clltk_tracebuffer_handler_t *create(const char *name, size_t size)
 	return existing;
 }
 
+void dynamic_tracebuffer_prepare(const char *name)
+{
+	// before the entry is built: a per-CPU entry buffer holds off preemption,
+	// and creating a tracebuffer sleeps
+	if (lookup(name) == NULL && context_may_sleep())
+		create(name, DYNAMIC_DEFAULT_SIZE);
+}
+
 void dynamic_add_to_ringbuffer(const char *name, const void *entry, size_t size)
 {
-	_clltk_tracebuffer_handler_t *handler = lookup(name);
+	// only looks up: dynamic_tracebuffer_prepare created the tracebuffer if
+	// the caller may sleep
+	_clltk_tracebuffer_handler_t *const handler = lookup(name);
 	if (handler == NULL) {
-		if (!context_may_sleep()) {
-			atomic64_inc(&dropped);
-			pr_warn_once("dynamic tracebuffer \"%s\" does not exist and cannot be "
-						 "created in atomic context; entry dropped\n",
-						 name);
-			return;
-		}
-		handler = create(name, DYNAMIC_DEFAULT_SIZE);
-		if (handler == NULL)
-			return;
+		atomic64_inc(&dropped);
+		pr_warn_once("dynamic tracebuffer \"%s\" does not exist and cannot be "
+					 "created in atomic context; entry dropped\n",
+					 name);
+		return;
 	}
 	add_to_ringbuffer(handler, entry, size);
 }

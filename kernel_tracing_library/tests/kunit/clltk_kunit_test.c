@@ -213,6 +213,18 @@ static void api_entries_bigger_than_entry_buffer(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, entries_of(test, DYN_BUFFER), dynamic_before + 1);
 }
 
+/// The first entry of a dynamic tracepoint creates its tracebuffer (task
+/// context); a big first entry must do so too, although it is built in a
+/// per-CPU buffer, which holds off preemption while it is in use.
+static void api_big_first_dynamic_entry_creates_buffer(struct kunit *test)
+{
+	static const char name[] = "clltk_kunit_dyn_big_first";
+	memset(huge_string, 'z', 2047);
+	huge_string[2047] = '\0'; // bigger than a page / 4: per-CPU buffer
+	CLLTK_DYN_TRACEPOINT(name, "big first %s", huge_string);
+	KUNIT_EXPECT_EQ(test, entries_of(test, name), (u64)1);
+}
+
 static struct kunit_case clltk_api_cases[] = {
 	KUNIT_CASE(api_all_argument_types),
 	KUNIT_CASE(api_every_kind),
@@ -220,6 +232,7 @@ static struct kunit_case clltk_api_cases[] = {
 	KUNIT_CASE(api_dynamic_tracepoint),
 	KUNIT_CASE(api_dynamic_creation_and_clear),
 	KUNIT_CASE(api_entries_bigger_than_entry_buffer),
+	KUNIT_CASE(api_big_first_dynamic_entry_creates_buffer),
 	{},
 };
 

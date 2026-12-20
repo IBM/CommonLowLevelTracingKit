@@ -398,6 +398,11 @@ void add_to_ringbuffer(_clltk_tracebuffer_handler_t *handler, const void *const 
 }
 
 #if !defined(__KERNEL__)
+void dynamic_tracebuffer_prepare(const char *name)
+{
+	(void)name; // dynamic_add_to_ringbuffer opens the tracebuffer itself
+}
+
 void dynamic_add_to_ringbuffer(const char *name, const void *entry, size_t size)
 {
 	_clltk_tracebuffer_handler_t handler = {{name, (size_t)10 * 1024}, {NULL, NULL}, {NULL, 0}};

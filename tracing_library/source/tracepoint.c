@@ -274,6 +274,9 @@ void clltk_dynamic_tracepoint_execution(const char *name, const char *file, cons
 										const uint32_t pid, const uint32_t tid, const char *format,
 										...)
 {
+	// before an entry buffer is taken (kernel: creating the tracebuffer sleeps)
+	dynamic_tracebuffer_prepare(name);
+
 	traceentry_head_t traceentry_head = {
 		.in_file_offset = _clltk_file_offset_dynamic,
 		.pid = (pid != 0 ? pid : info_get_process_id()),
