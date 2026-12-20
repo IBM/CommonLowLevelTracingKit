@@ -16,8 +16,9 @@
 # Self-built profiles: every config fragment
 # kernel_tracing_library/tests/kernel_configs/<profile>.config (see there:
 # kcsan, full, rt, gcov, kmsan). The kernel is taken from
-# CLLTK_KTEST_KERNEL_DIR, else /opt/clltk-kernels/<profile> (kernel-kcsan
-# image), else build/kernels/<arch>/<profile>-<version>, which is built with
+# CLLTK_KTEST_KERNEL_DIR, else /opt/clltk-kernels/<arch>/<profile>-<version>
+# (prebuilt in a kernel-<profile> container image), else
+# build/kernels/<arch>/<profile>-<version>, which is built with
 # build_test_kernel.sh on first use. CLLTK_KERNEL_VERSION selects the kernel
 # version (e.g. a longterm kernel, see build_test_kernel.sh).
 #   kcsan: only races that involve clltk code count; races inside the kernel
@@ -44,12 +45,14 @@
 #   CLLTK_KTEST_FILTER   only run suites matching this glob, e.g. "clltk_context",
 #                        or single cases, e.g. "clltk_context.ctx_dynamic"
 #                        (default: all suites plus the end-to-end boot)
-#   CLLTK_KTEST_JOBS     boots in parallel (default nproc / SMP)
+#   CLLTK_KTEST_JOBS     boots in parallel (default nproc / SMP, at most what
+#                        the available memory holds with 2.5 GB per guest)
 #   CLLTK_KTEST_OUT      output directory (default build/kernel_test/<profile>)
 #   CLLTK_KTEST_SKIP_INSTALL=1  do not install packages
 #   CLLTK_KTEST_KERNEL_DIR      self-built kernel (vmlinuz + build/)
 #   CLLTK_KERNEL_VERSION        version of a self-built kernel
 #   CLLTK_KTEST_REPEAT   boot every KUnit suite this many times (default 1)
+#   CLLTK_KTEST_COVERAGE_MIN  gcov kernels: fail below this line coverage (percent)
 #   CLLTK_KTEST_FAULT_POINTS  failslab kernels: fault injection boots, one per
 #                        allocation of the module load (default 0; about 400
 #                        reach every allocation); filter "faults" runs only
@@ -84,14 +87,17 @@ stock | debug)
         echo "usage: $0 [stock|debug|<profile with $CONFIGS/<profile>.config>]" >&2
         exit 2
     fi
+    KVERSION="${CLLTK_KERNEL_VERSION:-$(sed -n 's/^DEFAULT_VERSION=//p' scripts/ci-cd/build_test_kernel.sh)}"
+    [ -n "${CLLTK_KERNEL_VERSION:-}" ] && VERSION_SUFFIX="-$KVERSION"
+    # a prebuilt kernel (container images kernel-<profile>..., see
+    # container.Dockerfile) under the same layout as the local cache
+    PREBUILT="/opt/clltk-kernels/$ARCH/$PROFILE-$KVERSION"
     if [ -n "${CLLTK_KTEST_KERNEL_DIR:-}" ]; then
         KDIR="$(realpath -m "$CLLTK_KTEST_KERNEL_DIR")"
-    elif [ -z "${CLLTK_KERNEL_VERSION:-}" ] && [ -z "$ARCH_SUFFIX" ] && [ -d "/opt/clltk-kernels/$PROFILE" ]; then
-        KDIR="/opt/clltk-kernels/$PROFILE"
+    elif [ -f "$PREBUILT/vmlinuz" ]; then
+        KDIR="$PREBUILT"
     else
-        KVERSION="${CLLTK_KERNEL_VERSION:-$(sed -n 's/^DEFAULT_VERSION=//p' scripts/ci-cd/build_test_kernel.sh)}"
         KDIR="$(realpath -m "build/kernels/$ARCH/$PROFILE-$KVERSION")"
-        [ -n "${CLLTK_KERNEL_VERSION:-}" ] && VERSION_SUFFIX="-$KVERSION"
         if [ ! -f "$KDIR/vmlinuz" ]; then
             echo "building the $PROFILE kernel $KVERSION into $KDIR (once)..."
             CLLTK_KERNEL_VERSION="$KVERSION" CLLTK_KERNEL_ARCH="$ARCH" \
@@ -105,6 +111,7 @@ esac
 CYCLES="${CLLTK_KTEST_CYCLES:-10}"
 TIMEOUT="${CLLTK_KTEST_TIMEOUT:-300}"
 SMP="${CLLTK_KTEST_SMP:-2}"
+GUEST_MEM_MB=2048
 FILTER="${CLLTK_KTEST_FILTER:-}"
 REPEAT="${CLLTK_KTEST_REPEAT:-1}"
 OUT="$(realpath -m "${CLLTK_KTEST_OUT:-build/kernel_test/$PROFILE$VERSION_SUFFIX$ARCH_SUFFIX}")"
@@ -490,7 +497,7 @@ run_boot() {
             truncate -s 64M "$dir/gcov.img"
             gcov_disk=(-drive "file=$dir/gcov.img,format=raw,if=virtio")
         fi
-        timeout "$TIMEOUT" "$QEMU_BIN" "${MACHINE[@]}" -m 2G -smp "$SMP" -nodefaults -no-user-config \
+        timeout "$TIMEOUT" "$QEMU_BIN" "${MACHINE[@]}" -m "${GUEST_MEM_MB}M" -smp "$SMP" -nodefaults -no-user-config \
             -display none -serial "file:$dir/console.log" -no-reboot "${ACCEL[@]}" \
             -kernel "$VMLINUZ" -initrd "$dir/initramfs.cpio" \
             -append "$CMDLINE" -drive "file=$dir/traces.img,format=raw,if=virtio" "${gcov_disk[@]}" \
@@ -506,7 +513,17 @@ run_boot() {
     echo "  boot $1 took $((SECONDS - start))s"
 }
 
-JOBS="${CLLTK_KTEST_JOBS:-$(($(nproc) / SMP))}"
+# parallel boots: one per SMP CPUs, and no more than the memory holds - every
+# guest may use GUEST_MEM_MB (debug kernels with KASAN do), and a host that
+# swaps makes every boot time out
+if [ -z "${CLLTK_KTEST_JOBS:-}" ]; then
+    JOBS=$(($(nproc) / SMP))
+    MEM_AVAILABLE_MB=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
+    MEM_JOBS=$((MEM_AVAILABLE_MB / (GUEST_MEM_MB + 512)))
+    [ "$MEM_JOBS" -lt "$JOBS" ] && JOBS=$MEM_JOBS
+else
+    JOBS=$CLLTK_KTEST_JOBS
+fi
 [ "$JOBS" -ge 1 ] || JOBS=1
 echo "running ${#BOOTS[@]} boot(s), $JOBS in parallel, timeout ${TIMEOUT}s each..."
 START=$SECONDS
@@ -595,6 +612,15 @@ if [ "$GCOV" = 1 ]; then
         echo ""
         echo "coverage of the clltk kernel code (html: $COV/html/index.html):"
         lcov --summary "$COV/clltk.info" 2>/dev/null | grep -E "lines|functions|branches" | tee "$COV/summary.txt"
+        # coverage gate: the line coverage must not fall below the minimum
+        if [ -n "${CLLTK_KTEST_COVERAGE_MIN:-}" ]; then
+            LINES=$(sed -n 's/.*lines[ .]*: *\([0-9.]*\)%.*/\1/p' "$COV/summary.txt")
+            if [ -z "$LINES" ] || awk -v l="$LINES" -v m="$CLLTK_KTEST_COVERAGE_MIN" 'BEGIN { exit !(l < m) }'; then
+                fail "gcov: line coverage ${LINES:-unknown}% is below the minimum of ${CLLTK_KTEST_COVERAGE_MIN}%"
+            else
+                echo "coverage gate: ${LINES}% >= ${CLLTK_KTEST_COVERAGE_MIN}%"
+            fi
+        fi
     else
         fail "gcov: no coverage data collected (see $COV/lcov.log)"
     fi

@@ -32,7 +32,7 @@ usage() {
     echo "Options:"
     echo "  --skip-static        Skip static analysis (W=1, sparse, smatch, coccinelle)"
     echo "  --skip-debug         Skip the debug kernel profile (slow without KVM)"
-    echo "  --kcsan              Also run the KCSAN profile (nightly in CI; needs the"
+    echo "  --kcsan              Also run the KCSAN profile (in CI per PR; needs the"
     echo "                       self-built kernel, see build_test_kernel.sh)"
     echo "  --deep               Local deep checks on self-built kernels (built once,"
     echo "                       cached in build/kernels): full checkers with every"
@@ -127,7 +127,8 @@ run_step() {
     fi
 }
 
-# Same as CI: kernel (stock, with static analysis), kernel (debug); kcsan nightly
+# Pull request jobs: kernel (stock, with static analysis), kernel (debug); CI
+# also runs kcsan, kmsan, the longterm kernels and coverage on prebuilt kernels
 if ! $SKIP_STATIC; then
     run_step "Kernel Static Analysis" "step_kernel_static.sh" || true
 fi

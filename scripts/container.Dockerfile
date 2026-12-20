@@ -117,15 +117,47 @@ RUN git clone https://repo.or.cz/smatch.git /opt/src/smatch && \
     sparse --version | grep -q "${SPARSE_COMMIT:0:7}" && \
     rm -rf /opt/src
 
-# KCSAN test kernel for the nightly kernel tests (step_kernel_test.sh kcsan).
-# Building a kernel takes a while, so it is its own stage: the per pull request
-# jobs use kernel-test and never wait for it. COPY inputs are part of the image
-# hash (scripts/container_hash.sh).
-FROM kernel-test as kernel-kcsan
-RUN echo "now build kernel-kcsan-layers"
+# Self-built test kernels (scripts/ci-cd/build_test_kernel.sh), one image
+# each, so CI never waits for a kernel build: an image is only rebuilt when its
+# inputs change (COPY inputs are part of the image hash,
+# scripts/container_hash.sh), and the images build in parallel. Every kernel
+# lands where step_kernel_test.sh looks for it:
+# /opt/clltk-kernels/<arch>/<profile>-<version>.
+FROM kernel-test as kernel-build
+RUN echo "now build kernel-build-layers"
 COPY scripts/ci-cd/build_test_kernel.sh /opt/clltk/scripts/ci-cd/build_test_kernel.sh
 COPY kernel_tracing_library/tests/kernel_configs /opt/clltk/kernel_tracing_library/tests/kernel_configs
-RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh kcsan /opt/clltk-kernels/kcsan
+ENV CLLTK_KERNELS_ROOT=/opt/clltk-kernels
+
+# pull requests: data races, uninitialized memory (x86_64 only), the longterm
+# kernels, coverage
+FROM kernel-build as kernel-kcsan
+RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh kcsan
+
+FROM kernel-build as kernel-kmsan
+RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh kmsan
+
+FROM kernel-build as kernel-lts-6.12
+RUN CLLTK_KERNEL_VERSION=6.12.122 /opt/clltk/scripts/ci-cd/build_test_kernel.sh full
+
+FROM kernel-build as kernel-lts-6.6
+RUN CLLTK_KERNEL_VERSION=6.6.165 /opt/clltk/scripts/ci-cd/build_test_kernel.sh full
+
+FROM kernel-build as kernel-gcov
+RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh gcov
+
+# nightly: fault injection, repeats and soak on all checkers, PREEMPT_RT, and
+# big-endian s390x emulated (cross compiler and QEMU for the guest)
+FROM kernel-build as kernel-full
+RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh full
+
+FROM kernel-build as kernel-rt
+RUN /opt/clltk/scripts/ci-cd/build_test_kernel.sh rt
+
+FROM kernel-build as kernel-s390x
+RUN dnf -y --setopt=install_weak_deps=False install gcc-s390x-linux-gnu qemu-system-s390x-core \
+    && dnf clean all
+RUN CLLTK_KERNEL_ARCH=s390x /opt/clltk/scripts/ci-cd/build_test_kernel.sh plain
 
 # Development image: everything CI uses (user space and kernel), plus tools.
 FROM kernel-test as dev

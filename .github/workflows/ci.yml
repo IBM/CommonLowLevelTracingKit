@@ -355,6 +355,89 @@ jobs:
           if-no-files-found: ignore
 
   # ============================================
+  # Kernel tests on self-built kernels, prebuilt into one container image
+  # each (scripts/container.Dockerfile, kernel-<name>): checkers no distro
+  # kernel ships, and the longterm kernels. Parallel to build-and-test; an
+  # image is built only when its inputs change. See step_kernel_test.sh.
+  # ============================================
+  kernel-selfbuilt:
+    name: kernel (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    needs: [changes, checks]
+    if: |
+      !failure() && !cancelled() &&
+      (github.event_name == 'push' || needs.changes.outputs.kernel == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: kcsan
+            image: kernel-kcsan
+            profile: kcsan
+          - name: kmsan
+            image: kernel-kmsan
+            profile: kmsan
+          - name: lts-6.12
+            image: kernel-lts-6.12
+            profile: full
+            version: 6.12.122
+          - name: lts-6.6
+            image: kernel-lts-6.6
+            profile: full
+            version: 6.6.165
+          - name: coverage
+            image: kernel-gcov
+            profile: gcov
+            # line coverage of the clltk kernel code may not drop below this
+            coverage_min: 70
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # hosted Linux runners have /dev/kvm, but only root may open it
+      - name: Enable KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+
+      - name: Load ${{ matrix.image }} container
+        uses: ./.github/actions/load-container
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          target: ${{ matrix.image }}
+
+      - name: Kernel tests (${{ matrix.name }})
+        env:
+          CONTAINER_TARGET: ${{ matrix.image }}
+        run: |
+          ./scripts/container.sh env \
+            CLLTK_KERNEL_VERSION="${{ matrix.version }}" \
+            CLLTK_KTEST_COVERAGE_MIN="${{ matrix.coverage_min }}" \
+            ./scripts/ci-cd/step_kernel_test.sh ${{ matrix.profile }}
+
+      - name: Publish report
+        if: always()
+        run: |
+          SUMMARY=$(find build/in_container -path "*kernel_test/${{ matrix.profile }}*/summary.md" | head -1)
+          [ -n "$SUMMARY" ] && { echo "## Kernel tests (${{ matrix.name }})"; cat "$SUMMARY"; } >> "$GITHUB_STEP_SUMMARY" || true
+          COVERAGE=$(find build/in_container -path "*kernel_test/gcov/coverage/summary.txt" | head -1)
+          [ -n "$COVERAGE" ] && { echo '```'; cat "$COVERAGE"; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-test-${{ matrix.name }}
+          path: |
+            build/in_container/**/kernel_test/${{ matrix.profile }}*/**/console.log
+            build/in_container/**/kernel_test/${{ matrix.profile }}*/*.md
+            build/in_container/**/kernel_test/${{ matrix.profile }}*/*.log
+          if-no-files-found: ignore
+
+  # ============================================
   # Static analysis (clang-tidy + cppcheck, semantic subset)
   # Single-TU semantic lint. Cheap gate for confidently-wrong local
   # mistakes; the cross-TU / runtime bugs are caught by the sanitizer legs.

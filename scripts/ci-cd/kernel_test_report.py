@@ -89,13 +89,22 @@ CONTEXT_KINDS = ("Invalid wait context", "inconsistent lock state", "circular lo
                  "recursive locking")
 
 
+# printk: a lock rule broken below it (console drivers, e.g. pl011 on 6.6
+# with raw lock nesting checks) is the console's, whoever printed
+PRINTK_FRAME = re.compile(r"\b(_printk|vprintk|vprintk_emit|vprintk_default)\+0x")
+
+
 def clltk_in_context(block):
-    """clltk code above the interrupt boundary or in the held locks."""
+    """clltk code in the offending context: in the held locks or on the stack
+    above the interrupt boundary, and not merely as a caller of printk."""
+    in_printk = False
     for line in block:
         if IRQ_BOUNDARY.search(line):
             return False
+        if PRINTK_FRAME.search(line):
+            in_printk = True
         if OUR_FRAME.search(line):
-            return True
+            return not in_printk
     return False
 
 

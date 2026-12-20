@@ -30,7 +30,7 @@ python3 -m pytest -n auto -o pythonpath=tests --ignore=tests/packaging tests/
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh stock  # kernel KUnit + e2e in QEMU
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh debug  # same on kernel-debug (KASAN, lockdep, ...)
 ./scripts/container.sh ./scripts/ci-cd/step_kernel_static.sh      # W=1, sparse, smatch, coccinelle on the modules
-./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan  # data races (nightly in CI)
+./scripts/container.sh ./scripts/ci-cd/step_kernel_test.sh kcsan  # data races (also in CI per PR)
 ./scripts/container.sh ./scripts/ci-cd/run_all_kernel.sh --deep    # local only: every kernel profile, LTS, other archs
 
 # Auto-format all code
@@ -162,6 +162,12 @@ docs/               AsciiDoc documentation, file format spec, diagrams.
   packages; kbuild silently skips too-old checkers, the step fails instead. The kernel-test image
   builds both from pinned commits. Code meant only for compilers goes under `#ifndef __CHECKER__`.
 - Container images are tagged by `scripts/container_hash.sh` (Dockerfile + every file it COPYs).
+- Kernel CI: per pull request `kernel (stock|debug)` on the Fedora kernels and `kernel-selfbuilt`
+  (kcsan, kmsan, lts-6.12, lts-6.6, coverage with a 70 % line coverage gate) on self-built
+  kernels prebuilt into one image each (`kernel-<name>` stages, `/opt/clltk-kernels/<arch>/<profile>-<version>`);
+  nightly (`kernel-nightly.yml`) full with fault injection, repeats and soak, rt, and s390x. A new
+  self-built kernel for CI is a new `kernel-<name>` stage plus a matrix entry; locally the same
+  kernel is built on first use.
 - Test directory name IS the test executable name (e.g., `api.tests/` produces `api.tests` binary).
 - All `.c`/`.cpp` files in a test directory are globbed automatically.
 - `UNITTEST` define unlocks test-only APIs (e.g., `file_reset()`).

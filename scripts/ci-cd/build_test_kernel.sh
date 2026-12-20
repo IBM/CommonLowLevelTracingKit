@@ -7,7 +7,11 @@
 # another one (CLLTK_KERNEL_ARCH: x86_64, aarch64, s390x), which QEMU then
 # emulates.
 #
-#   build_test_kernel.sh <profile> <output dir>
+#   build_test_kernel.sh <profile> [<output dir>]
+#
+# Without an output dir the kernel goes to the layout step_kernel_test.sh
+# looks up: $CLLTK_KERNELS_ROOT/<arch>/<profile>-<version> (default root
+# build/kernels; the container images use /opt/clltk-kernels).
 #
 # Config: defconfig + kvm_guest.config + tests/kernel_configs/base.config +
 # tests/kernel_configs/<profile>.config. Every option of the fragments is
@@ -21,9 +25,10 @@
 #                          (as distro kernel-devel packages), plus
 #                          lib/kunit/kunit.ko
 #
-# Kernels before 6.7 have no install-extmod-build: there the output keeps the
-# whole source and build tree (<output dir>/src, <output dir>/build), which is
-# what out-of-tree modules need from them.
+# Kernels before 6.7 have no install-extmod-build, and for a cross build it
+# would rebuild the host tools for the target: there the output keeps the
+# source and build tree (<output dir>/src, <output dir>/build) without the
+# objects, which is what out-of-tree modules need.
 #
 # A fragment may set make variables for the kernel build in a comment line,
 # e.g. "# clltk-make: LLVM=1" (KMSAN needs clang); step_kernel_test.sh builds
@@ -45,8 +50,8 @@ set -euo pipefail
 # relative to this script: it also runs inside a container build, without git
 ROOT_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
-PROFILE="${1:?usage: $0 <profile> <output dir>}"
-OUT="$(realpath -m "${2:?usage: $0 <profile> <output dir>}")"
+PROFILE="${1:?usage: $0 <profile> [<output dir>]}"
+OUT_ARG="${2:-}"
 CONFIGS="$ROOT_PATH/kernel_tracing_library/tests/kernel_configs"
 [ -f "$CONFIGS/$PROFILE.config" ] || {
     echo "no config fragment $CONFIGS/$PROFILE.config" >&2
@@ -74,6 +79,11 @@ declare -A KNOWN_SHA256=(
     [6.6.165]=d843e7bf83dda952fd3630f3eca90130898c96727af8801eaf12b5b27d6b4d08
 )
 VERSION="${CLLTK_KERNEL_VERSION:-$DEFAULT_VERSION}"
+if [ -n "$OUT_ARG" ]; then
+    OUT="$(realpath -m "$OUT_ARG")"
+else
+    OUT="$(realpath -m "${CLLTK_KERNELS_ROOT:-$ROOT_PATH/build/kernels}/$TARGET_ARCH/$PROFILE-$VERSION")"
+fi
 SHA256="${CLLTK_KERNEL_SHA256:-${KNOWN_SHA256[$VERSION]:-}}"
 [ -n "$SHA256" ] || {
     echo "unknown kernel $VERSION: set CLLTK_KERNEL_SHA256" >&2
@@ -157,6 +167,14 @@ if [ "$EXTMOD_BUILD" = 1 ]; then
     make -s -C "$BUILD" "${MAKE_VARS[@]}" run-command \
         KBUILD_RUN_COMMAND="$SRC/scripts/package/install-extmod-build $OUT/build"
     install -D -m 0644 "$BUILD/lib/kunit/kunit.ko" "$OUT/build/lib/kunit/kunit.ko"
+else
+    # whole tree kept: drop what out-of-tree modules do not need, the objects
+    # and archives of the kernel itself and every module but kunit (keeps
+    # the tree a fraction of its size, e.g. for a container image)
+    find "$BUILD" \( -name '*.o' -o -name '*.a' -o -name '.*.cmd' -o -name '*.mod.c' \) \
+        -not -path "$BUILD/scripts/*" -delete
+    find "$BUILD" -name '*.ko' -not -path "$BUILD/lib/kunit/kunit.ko" -delete
+    rm -f "$BUILD/vmlinux" "$BUILD/vmlinux.o"
 fi
 echo "$TARGET_ARCH" >"$OUT/arch"
 printf '%s\n' "${MAKE_VARS[@]}" >"$OUT/make.vars"
